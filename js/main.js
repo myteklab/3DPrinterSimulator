@@ -687,7 +687,7 @@ async function loadSTLFromURLCore(url, opts = {}) {
         if (opts.name) {
             // named by the caller
         } else if (contentDisposition) {
-            const filenameMatch = contentDisposition.match(/filename="?(.+)"?/);
+            const filenameMatch = contentDisposition.match(/filename="?([^";]+)"?/);
             if (filenameMatch) {
                 filename = filenameMatch[1];
             }
@@ -931,8 +931,10 @@ async function sliceSTL() {
 
         // Now combine all models' meshes for the actual slicing
         const combinedMesh = [];
+        // A loop, not push(...mesh): spreading a sculpt of 200,000 triangles into one call
+        // passes V8's argument limit and Slice died with "Maximum call stack size exceeded".
         for (const modelSlice of modelSlices) {
-            combinedMesh.push(...modelSlice.mesh);
+            for (const tri of modelSlice.mesh) combinedMesh.push(tri);
         }
 
         console.log(`Combined mesh has ${combinedMesh.length} triangles`);
