@@ -20,6 +20,10 @@ class GCodeParser {
         this.currentPosition = { x: 0, y: 0, z: 0, e: 0 };
 
         const lines = gcodeText.split('\n');
+        this.currentFeed = 1500;
+        // What the next lines print, and how wide a strip each line really stands for. Solid
+        // areas are drawn with overlapping lines, so their full width would count plastic twice.
+        let part = 'wall', width = 0.4, infillWidth = 0.4, solidCounts = true;
         let currentLayer = 0;
         let lastZ = 0;
 
@@ -39,6 +43,18 @@ class GCodeParser {
 
             // Skip empty lines and comments
             if (!line || line.startsWith(';')) {
+                const fill = line.match(/^; Infill: (\w+) at (\d+)%/);
+                if (fill && fill[2] === '100' && lines[0].includes('STL Slicer')) {
+                    // A full Standard print lays its infill 0.35 mm apart (grid both ways), then
+                    // draws the solid skins over the top of it.
+                    infillWidth = fill[1] === 'grid' ? 0.175 : fill[1] === 'honeycomb' ? 0.4 : 0.35;
+                    solidCounts = false;
+                }
+                if (line.startsWith('; Layer')) { part = 'wall'; width = 0.4; }
+                else if (line.startsWith('; Sparse')) { part = 'infill'; width = infillWidth; }
+                else if (line.startsWith('; Solid layer')) { part = 'solid'; width = 0.15; }
+                else if (line.startsWith('; Solid surface')) { part = 'solid'; width = solidCounts ? 0.175 : 0; }
+                else if (line.startsWith('; Support')) { part = 'support'; width = 0.4; }
                 // Check for layer comments (e.g., "; Layer 1 (Z=0.20)")
                 if (line.toLowerCase().includes('layer')) {
                     const match = line.match(/layer[:\s]+(\d+)/i);
@@ -63,6 +79,8 @@ class GCodeParser {
                 }
 
                 command.layer = currentLayer;
+                command.part = part;
+                command.width = width;
                 this.commands.push(command);
 
                 // Track layers - but skip layer 0 when using layer comments
@@ -153,7 +171,9 @@ class GCodeParser {
         // Store feedrate if present
         if (params.F !== undefined) {
             move.feedrate = params.F;
+            this.currentFeed = params.F;
         }
+        move.speed = this.currentFeed / 60; // mm per second; F stays set until the next one
 
         this.currentPosition = { ...move.to };
 
@@ -172,6 +192,26 @@ class GCodeParser {
      */
     getLayerCommands(layerNum) {
         return this.commands.filter(cmd => cmd.layer === layerNum);
+    }
+
+    /**
+     * Seconds at the speeds in the G-code, and the plastic laid down in cubic millimeters.
+     */
+    estimate() {
+        const tops = new Map();
+        for (const c of this.commands) if (c.extruding && !tops.has(c.layer)) tops.set(c.layer, c.to.z);
+        const heights = new Map();
+        let below = 0;
+        for (const [layer, z] of [...tops].sort((a, b) => a[1] - b[1])) { heights.set(layer, z - below); below = z; }
+        let seconds = 0, volume = 0;
+        for (const c of this.commands) {
+            if (c.type !== 'move') continue;
+            const len = Math.hypot(c.to.x - c.from.x, c.to.y - c.from.y, c.to.z - c.from.z);
+            // Lines drawn over each other are one line's worth of printing, in time as in plastic.
+            seconds += len / c.speed * (c.extruding ? c.width / 0.4 : 1);
+            if (c.extruding) volume += len * c.width * heights.get(c.layer);
+        }
+        return { seconds, volume };
     }
 
     /**

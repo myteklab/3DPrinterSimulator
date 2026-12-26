@@ -482,8 +482,9 @@ class STLSlicer {
      * Generate G-code from sliced layers with custom sequences (for multi-model support)
      */
     generateGCodeWithSequences(layers, infillPattern, infillDensity, sequences) {
-        const generator = new GCodeGenerator();
-        generator.layerHeight = this.layerHeight;
+        const allPaths = layers.map(layer => this.segmentsToPerimeter(layer.segments));
+        this.tooBigForPattern = this.patternMoves(allPaths, infillPattern, infillDensity) > 400000;
+        if (this.tooBigForPattern) infillPattern = 'grid';
         const gcode = [];
 
         // Header
@@ -500,7 +501,6 @@ class STLSlicer {
         gcode.push('');
 
         let extrusionCounter = 0;
-        const allPaths = layers.map(layer => this.segmentsToPerimeter(layer.segments));
         this._supportLines = this.supportMode && this.supportMode !== 'none' ? this.computeSupports(layers, allPaths) : null;
 
         // Process each layer using provided sequences
@@ -558,8 +558,9 @@ class STLSlicer {
      * Generate G-code from sliced layers (original method - kept for compatibility)
      */
     generateGCode(layers, infillPattern, infillDensity) {
-        const generator = new GCodeGenerator();
-        generator.layerHeight = this.layerHeight;
+        const allPaths = layers.map(layer => this.segmentsToPerimeter(layer.segments));
+        this.tooBigForPattern = this.patternMoves(allPaths, infillPattern, infillDensity) > 400000;
+        if (this.tooBigForPattern) infillPattern = 'grid';
         const gcode = [];
 
         // Header
@@ -576,7 +577,6 @@ class STLSlicer {
 
         let extrusionCounter = 0;
 
-        const allPaths = layers.map(layer => this.segmentsToPerimeter(layer.segments));
         this._supportLines = this.supportMode && this.supportMode !== 'none' ? this.computeSupports(layers, allPaths) : null;
 
         // Process each layer
@@ -727,7 +727,13 @@ class STLSlicer {
         const paths = allPaths[i];
         if (infillDensity > 0) {
             out.push(`; Sparse infill (${infillDensity}%)`);
-            const passes = infillPattern === 'grid' ? [0, 90] : [0];
+            const drawn = this.patternPaths(paths, infillPattern, infillDensity);
+            if (drawn) {
+                for (const path of drawn) {
+                    path.forEach((p, k) => out.push(`${k ? 'G1' : 'G0'} X${p.x.toFixed(3)} Y${p.y.toFixed(3)}${k ? ' E0 F1500' : ''}`));
+                }
+            }
+            const passes = drawn ? [] : infillPattern === 'grid' ? [0, 90] : [0];
             for (const angle of passes) out.push(...this.generateLayerInfill(bbox, infillPattern, infillDensity, paths, angle, passes.length));
         }
         const n = this.topBottomLayers;
@@ -781,6 +787,266 @@ class STLSlicer {
             });
         }
         return out;
+    }
+
+    // Honeycomb and concentric infill as polylines, or null for the patterns made of
+    // straight lines. A straight-sided part has the same outline for hundreds of
+    // layers, so the last answer is kept.
+    patternPaths(paths, pattern, density) {
+        if (pattern !== 'honeycomb' && pattern !== 'concentric') return null;
+        paths = paths.map(path => this.withoutStraightPoints(path));
+        const key = [pattern, density, ...paths.map(path => path.map(p => p.x.toFixed(3) + ' ' + p.y.toFixed(3)).join())].join('|');
+        if (this._patternKey !== key) {
+            this._patternKey = key;
+            this._patternPaths = pattern === 'honeycomb' ? this.honeycombPaths(paths, density) : this.concentricPaths(paths, density);
+        }
+        return this._patternPaths;
+    }
+
+    // A flat wall is two triangles, and the cut through the edge between them leaves a
+    // point partway along that moves on every layer.
+    withoutStraightPoints(path) {
+        const closed = path.length > 1 && Math.abs(path[0].x - path[path.length - 1].x) < 1e-4 && Math.abs(path[0].y - path[path.length - 1].y) < 1e-4;
+        const out = [];
+        for (const p of closed ? path.slice(0, -1) : path) {
+            while (out.length > 1 && this.isStraight(out[out.length - 2], out[out.length - 1], p)) out.pop();
+            out.push(p);
+        }
+        while (out.length > 3 && this.isStraight(out[out.length - 2], out[out.length - 1], out[0])) out.pop();
+        while (out.length > 3 && this.isStraight(out[out.length - 1], out[0], out[1])) out.shift();
+        return out;
+    }
+
+    isStraight(a, b, c) {
+        const ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+        const len = Math.sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy));
+        return len < 1e-10 || (Math.abs(ux * vy - uy * vx) < 1e-4 * len && ux * vx + uy * vy > 0);
+    }
+
+    // Rows of half hexagons, each the mirror of the one before, so they close into
+    // cells. Laid out from the middle of the plate and not from the layer's edge:
+    // cells have to sit on the cells below them.
+    honeycombPaths(paths, density) {
+        // Line length per area is 8 / (3 * sqrt(3) * side), which gives the side for a density.
+        const side = this.nozzleDiameter * 8 / (3 * Math.sqrt(3)) / (density / 100);
+        const h = side * Math.sqrt(3) / 2, period = 3 * side, gap = this.nozzleDiameter / 2;
+        const { minX, minY, maxX, maxY } = this.getLayerBoundingBox(paths.flat());
+        const edges = [];
+        for (const path of paths) path.forEach((a, i) => {
+            const b = path[(i + 1) % path.length];
+            if (a.x !== b.x || a.y !== b.y) edges.push([a, b]);
+        });
+        const out = [];
+        for (let row = Math.floor(minY / h); row * h < maxY; row++) {
+            const y0 = row * h, y1 = y0 + h;
+            const near = edges.filter(([a, b]) => Math.min(a.y, b.y) <= y1 && Math.max(a.y, b.y) >= y0);
+            if (!near.length) continue;
+            const [from, to] = row % 2 === 0 ? [y0, y1] : [y1, y0];
+            const line = [];
+            for (let base = Math.floor(minX / period) * period; base < maxX + period; base += period) {
+                line.push({ x: base, y: from }, { x: base + side, y: from }, { x: base + 1.5 * side, y: to }, { x: base + 2.5 * side, y: to });
+            }
+            const pieces = this.clipToLayer(line, near, gap);
+            if (row % 2) pieces.reverse().forEach(piece => piece.reverse());
+            out.push(...pieces);
+        }
+        return out;
+    }
+
+    // Roughly how many moves a pattern of short lines takes. A part as wide as the plate runs
+    // past a million, more than a Chromebook tab can hold. Outlines only, holes not taken off.
+    patternMoves(allPaths, pattern, density) {
+        if (pattern !== 'honeycomb' && pattern !== 'concentric') return 0;
+        const full = density / 100;
+        // Honeycomb moves are one cell side long; a ring's average about 4 mm.
+        const perSquare = pattern === 'honeycomb' ? 4 * full * full : full / this.nozzleDiameter / 4;
+        let area = 0;
+        for (const paths of allPaths) for (const path of paths) {
+            let twice = 0;
+            path.forEach((a, i) => { const b = path[(i + 1) % path.length]; twice += a.x * b.y - b.x * a.y; });
+            area += Math.abs(twice) / 2;
+        }
+        return area * perSquare;
+    }
+
+    // The parts of a polyline inside the layer (even-odd), stopping gap short of the walls.
+    clipToLayer(line, edges, gap) {
+        const inside = (x, y) => {
+            let odd = false;
+            for (const [a, b] of edges) if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) odd = !odd;
+            return odd;
+        };
+        const out = [];
+        let run = null;
+        const finish = () => {
+            if (run && run.cut) this.trimEnd(run.pts, gap);
+            if (run && run.pts.length > 1) out.push(run.pts);
+            run = null;
+        };
+        for (let i = 1; i < line.length; i++) {
+            const p = line[i - 1], q = line[i], dx = q.x - p.x, dy = q.y - p.y;
+            const cuts = [0, 1];
+            for (const [a, b] of edges) {
+                const ex = b.x - a.x, ey = b.y - a.y, det = dx * ey - dy * ex;
+                if (Math.abs(det) < 1e-12) continue;
+                const t = ((a.x - p.x) * ey - (a.y - p.y) * ex) / det, u = ((a.x - p.x) * dy - (a.y - p.y) * dx) / det;
+                if (t > 0 && t < 1 && u >= 0 && u <= 1) cuts.push(t);
+            }
+            cuts.sort((a, b) => a - b);
+            for (let k = 1; k < cuts.length; k++) {
+                const t0 = cuts[k - 1], t1 = cuts[k];
+                if (t1 - t0 < 1e-9) continue;
+                const a = { x: p.x + dx * t0, y: p.y + dy * t0 }, b = { x: p.x + dx * t1, y: p.y + dy * t1 };
+                if (!inside((a.x + b.x) / 2, (a.y + b.y) / 2)) {
+                    if (run) run.cut = true;
+                    finish();
+                    continue;
+                }
+                if (!run) {
+                    run = { pts: [a], cut: false };
+                    run.pts.push(b);
+                    run.pts.reverse();
+                    this.trimEnd(run.pts, gap);
+                    run.pts.reverse();
+                    if (run.pts.length < 2) run.pts = [b];
+                } else {
+                    run.pts.push(b);
+                }
+            }
+        }
+        finish();
+        return out;
+    }
+
+    trimEnd(pts, gap) {
+        while (pts.length > 1) {
+            const q = pts[pts.length - 1], p = pts[pts.length - 2];
+            const len = Math.hypot(q.x - p.x, q.y - p.y);
+            if (len > gap + 1e-6) {
+                const t = (len - gap) / len;
+                pts[pts.length - 1] = { x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t };
+                return;
+            }
+            pts.pop();
+            gap -= len;
+        }
+    }
+
+    // Rings that follow the outline: contours of the distance to the nearest wall.
+    // Shifting the outline inward point by point ties itself in knots at narrow
+    // places and holes; a distance field has no such cases.
+    concentricPaths(paths, density) {
+        const spacing = density >= 100 ? this.nozzleDiameter * 0.875 : this.nozzleDiameter / (density / 100);
+        const { minX, minY, maxX, maxY } = this.getLayerBoundingBox(paths.flat());
+        const w = maxX - minX, d = maxY - minY;
+        const g = Math.max(Math.min(spacing / 3, 0.5), Math.sqrt(w * d / 15000));
+        const nx = Math.ceil(w / g) + 3, ny = Math.ceil(d / g) + 3;
+        const x0 = minX - g, y0 = minY - g;
+        const edges = [];
+        for (const path of paths) path.forEach((a, i) => {
+            const b = path[(i + 1) % path.length];
+            const ex = b.x - a.x, ey = b.y - a.y;
+            if (ex || ey) edges.push(a.x, a.y, ex, ey, 1 / (ex * ex + ey * ey));
+        });
+        const wall = Float64Array.from(edges);
+        const dist = new Float64Array(nx * ny).fill(Infinity); // squared until the sign goes on
+        const nearest = new Int32Array(nx * ny).fill(-1);
+        const offer = (i, j, e) => {
+            const at = j * nx + i;
+            if (e < 0 || nearest[at] === e) return;
+            const px = x0 + i * g - wall[e], py = y0 + j * g - wall[e + 1], ex = wall[e + 2], ey = wall[e + 3];
+            let t = (px * ex + py * ey) * wall[e + 4];
+            t = t < 0 ? 0 : t > 1 ? 1 : t;
+            const dx = px - t * ex, dy = py - t * ey, v = dx * dx + dy * dy;
+            if (v < dist[at]) { dist[at] = v; nearest[at] = e; }
+        };
+        for (let e = 0; e < wall.length; e += 5) {
+            const steps = Math.ceil(Math.sqrt(1 / wall[e + 4]) / (g / 2));
+            for (let k = 0; k <= steps; k++) {
+                const i = Math.floor((wall[e] + wall[e + 2] * k / steps - x0) / g), j = Math.floor((wall[e + 1] + wall[e + 3] * k / steps - y0) / g);
+                offer(i, j, e); offer(i + 1, j, e); offer(i, j + 1, e); offer(i + 1, j + 1, e);
+            }
+        }
+        // Each point then tries the walls its neighbours are nearest to, sweeping both ways twice.
+        for (let pass = 0; pass < 4; pass++) {
+            const step = pass % 2 ? -1 : 1;
+            for (let jj = 0; jj < ny; jj++) for (let ii = 0; ii < nx; ii++) {
+                const i = step > 0 ? ii : nx - 1 - ii, j = step > 0 ? jj : ny - 1 - jj, at = j * nx + i;
+                if (i - step >= 0 && i - step < nx) offer(i, j, nearest[at - step]);
+                if (j - step < 0 || j - step >= ny) continue;
+                const row = at - step * nx;
+                offer(i, j, nearest[row]);
+                if (i > 0) offer(i, j, nearest[row - 1]);
+                if (i + 1 < nx) offer(i, j, nearest[row + 1]);
+            }
+        }
+        for (let j = 0; j < ny; j++) {
+            const spans = this.insideIntervals(paths, y0 + j * g, false);
+            for (let i = 0; i < nx; i++) {
+                const x = x0 + i * g, at = j * nx + i;
+                dist[at] = Math.sqrt(dist[at]) * (spans.some(span => x >= span[0] && x <= span[1]) ? 1 : -1);
+            }
+        }
+
+        const rings = new Map();
+        const cross = (m, n, level) => {
+            // Lower index first, so both cells that share an edge get the same point.
+            const [p, q] = m < n ? [m, n] : [n, m];
+            const t = (level - dist[p]) / (dist[q] - dist[p]);
+            const px = p % nx, py = (p - px) / nx, qx = q % nx, qy = (q - qx) / nx;
+            return { x: x0 + (px + (qx - px) * t) * g, y: y0 + (py + (qy - py) * t) * g };
+        };
+        for (let j = 0; j + 1 < ny; j++) for (let i = 0; i + 1 < nx; i++) {
+            const at = j * nx + i;
+            const lo = Math.min(dist[at], dist[at + 1], dist[at + nx], dist[at + nx + 1]);
+            const hi = Math.max(dist[at], dist[at + 1], dist[at + nx], dist[at + nx + 1]);
+            let k = Math.max(1, Math.floor(lo / spacing));
+            if (k * spacing > hi) continue;
+            const c = [at, at + 1, at + nx + 1, at + nx];
+            const v = c.map(n => dist[n]);
+            for (; k * spacing <= hi; k++) {
+                // A hair off the round number: a contour running exactly through grid points
+                // meets itself there and the ends no longer pair up.
+                const level = k * spacing + 0.0007;
+                const on = v.map(x => x >= level);
+                const ends = [];
+                for (let e = 0; e < 4; e++) if (on[e] !== on[(e + 1) % 4]) ends.push(cross(c[e], c[(e + 1) % 4], level));
+                if (!ends.length) continue;
+                if (!rings.has(k)) rings.set(k, []);
+                const list = rings.get(k);
+                if (ends.length === 4 && ((v[0] + v[1] + v[2] + v[3]) / 4 >= level) === on[0]) {
+                    list.push({ start: ends[0], end: ends[1] }, { start: ends[2], end: ends[3] });
+                } else if (ends.length === 4) {
+                    list.push({ start: ends[3], end: ends[0] }, { start: ends[1], end: ends[2] });
+                } else {
+                    list.push({ start: ends[0], end: ends[1] });
+                }
+            }
+        }
+        const out = [];
+        for (const k of [...rings.keys()].sort((a, b) => a - b)) {
+            for (const ring of this.segmentsToPerimeter(rings.get(k))) {
+                let len = 0;
+                for (let i = 1; i < ring.length; i++) len += Math.hypot(ring[i].x - ring[i - 1].x, ring[i].y - ring[i - 1].y);
+                if (len > this.nozzleDiameter * 4) out.push(this.thinRing(ring, 0.03));
+            }
+        }
+        return out;
+    }
+
+    // Drops the points a closed ring does not need, keeping it within tol of where it was.
+    thinRing(ring, tol) {
+        const half = ring.length >> 1;
+        const thin = (a, b) => {
+            const p = ring[a], q = ring[b], dx = q.x - p.x, dy = q.y - p.y, len = Math.hypot(dx, dy) || 1;
+            let far = 0, at = -1;
+            for (let i = a + 1; i < b; i++) {
+                const off = Math.abs((ring[i].x - p.x) * dy - (ring[i].y - p.y) * dx) / len;
+                if (off > far) { far = off; at = i; }
+            }
+            return far > tol ? [...thin(a, at), ...thin(at, b)] : [p];
+        };
+        return [...thin(0, half), ...thin(half, ring.length - 1), ring[ring.length - 1]];
     }
 
     // Supports, the "lines" kind most slicers start with. The model is marked
@@ -857,9 +1123,23 @@ class STLSlicer {
     // Where a scanline at c (y = c, or x = c when vertical) is inside the
     // layer's plastic, as sorted [from, to] pairs. Even-odd, so holes stay holes.
     insideIntervals(paths, c, vertical) {
+        // Each layer is scanned hundreds of times, and again for every layer near it, so its
+        // edges are laid out flat once: [across, along] at both ends.
+        this._edges = this._edges || new WeakMap();
+        let flat = this._edges.get(paths);
+        if (!flat) {
+            flat = [false, true].map(v => Float64Array.from(paths.flatMap(path => path.flatMap((a, i) => {
+                const b = path[(i + 1) % path.length];
+                return v ? [a.x, a.y, b.x, b.y] : [a.y, a.x, b.y, b.x];
+            }))));
+            this._edges.set(paths, flat);
+        }
+        const e = flat[vertical ? 1 : 0];
         const xs = [];
-        for (const path of paths) {
-            xs.push(...(vertical ? this.findVerticalLinePolygonIntersections(c, path) : this.findLinePolygonIntersections(c, path)));
+        for (let i = 0; i < e.length; i += 4) {
+            const p = e[i], q = e[i + 2];
+            // Half open, so a corner shared by two edges counts once
+            if ((p < c) !== (q < c) && Math.abs(q - p) > 0.0001) xs.push(e[i + 1] + (c - p) / (q - p) * (e[i + 3] - e[i + 1]));
         }
         xs.sort((a, b) => a - b);
         const out = [];
@@ -1026,6 +1306,9 @@ class STLSlicer {
         // Inset the bounding box slightly (smaller inset for better coverage)
         const inset = 0.2;
 
+        // Sparse lines sit at multiples of the spacing across the plate. Counted from
+        // the layer's edge they slid sideways under a slope, so each hung over air.
+
         // Generate lines based on angle
         if (angle === 90) {
             // Vertical lines (90 degrees)
@@ -1034,8 +1317,9 @@ class STLSlicer {
             const fillWidth = maxX - minX;
             const numLines = Math.ceil(fillWidth / spacing); // Use ceil to include last line
 
-            for (let i = 0; i <= numLines; i++) {
-                const x = minX + (i * spacing);
+            const first = density >= 100 ? 0 : Math.ceil(minX / spacing);
+            for (let i = first; i <= first + numLines; i++) {
+                const x = density >= 100 ? minX + i * spacing : i * spacing;
                 if (x > maxX + 0.01) break; // Small tolerance for floating point
 
                 // Find all intersection points with all perimeter paths for this vertical line
@@ -1083,8 +1367,9 @@ class STLSlicer {
             const fillHeight = maxY - minY;
             const numLines = Math.ceil(fillHeight / spacing); // Use ceil to include last line
 
-            for (let i = 0; i <= numLines; i++) {
-                const y = minY + (i * spacing);
+            const first = density >= 100 ? 0 : Math.ceil(minY / spacing);
+            for (let i = first; i <= first + numLines; i++) {
+                const y = density >= 100 ? minY + i * spacing : i * spacing;
                 if (y > maxY + 0.01) break; // Small tolerance for floating point
 
             // Find all intersection points with all perimeter paths

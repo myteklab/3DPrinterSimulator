@@ -49,6 +49,8 @@ class PrinterSimulator {
         this.parked = true;       // head up and out of the way, no print under way
         this.presenting = false;  // parked after a finished print, with the plate slid forward
         this.printBox = null;     // {center, size, top} of the loaded print, in scene axes
+        this.layerTops = [];      // height of each layer of the loaded print, bottom first
+        this.cut = null;          // layers left showing by Look inside; null shows all
         this.viewMode = 'printer';
         this._viewMove = null;
 
@@ -262,6 +264,7 @@ class PrinterSimulator {
                 bed: this.currentBedTemp,
                 percent: done
             });
+            if (this.onPrintState) this.onPrintState(this.isPlaying || this.isHeating || this.isQuickPrinting ? 0 : this.layersPrinted());
         }
     }
 
@@ -345,13 +348,21 @@ class PrinterSimulator {
         this.lockedPrintColor = this.filamentColor.clone();
 
         if (this.commands.length > 0) {
-            const parser = new GCodeParser();
-            parser.commands = commands;
-            const { min, max } = parser.getBoundingBox();
+            // Only what is printed counts: the G-code also homes, and lifts 10 mm at the end.
+            const min = { x: Infinity, y: Infinity }, max = { x: -Infinity, y: -Infinity };
+            const tops = new Set();
+            for (const { extruding, to } of this.commands) {
+                if (!extruding) continue;
+                min.x = Math.min(min.x, to.x); max.x = Math.max(max.x, to.x);
+                min.y = Math.min(min.y, to.y); max.y = Math.max(max.y, to.y);
+                tops.add(to.z);
+            }
+            this.layerTops = [...tops].sort((a, b) => a - b);
+            const top = this.layerTops[this.layerTops.length - 1] || 0;
             this.printBox = {
-                center: new BABYLON.Vector3((min.x + max.x) / 2, (min.z + max.z) / 2, (min.y + max.y) / 2),
-                size: Math.max(max.x - min.x, max.y - min.y, max.z - min.z),
-                top: max.z
+                center: new BABYLON.Vector3((min.x + max.x) / 2, top / 2, (min.y + max.y) / 2),
+                size: Math.max(max.x - min.x, max.y - min.y, top),
+                top
             };
             this.parkHead();
             // A second Slice keeps the zoom the student has set.
@@ -402,7 +413,8 @@ class PrinterSimulator {
 
     _updateOverhangVisibility() {
         for (const o of this.overhangLayers) {
-            o.mesh.setEnabled(this.overhangsVisible && (this._printedZ === null || o.z <= this._printedZ + 1e-6));
+            const cut = this.cut === null ? Infinity : this.layerTops[this.cut - 1] + 1e-3;
+            o.mesh.setEnabled(this.overhangsVisible && o.z <= cut && (this._printedZ === null || o.z <= this._printedZ + 1e-6));
         }
     }
 
@@ -418,6 +430,7 @@ class PrinterSimulator {
     clearPrint() {
         // Clean up print interaction if active
         this.disablePrintInteraction();
+        this.cutAt(null);
         this._printedZ = null;
         this._updateOverhangVisibility();
 
@@ -537,7 +550,7 @@ class PrinterSimulator {
                 this.isPlaying = false;
                 // Freeze final segment before finishing
                 if (this.currentSegment.length > 1) {
-                    const segmentCopy = [...this.currentSegment];
+                    const segmentCopy = this.takeSegment();
                     this.allPathSegments.push(segmentCopy);
                     this.freezeSegment(segmentCopy);
                     this.currentSegment = [];
@@ -631,7 +644,7 @@ class PrinterSimulator {
 
                     // Freeze completed segment on travel moves
                     if (!command.extruding && this.currentSegment.length > 1) {
-                        const segmentCopy = [...this.currentSegment];
+                        const segmentCopy = this.takeSegment();
                         this.allPathSegments.push(segmentCopy);
                         this.freezeSegment(segmentCopy);
                         this.currentSegment = [];
@@ -726,8 +739,11 @@ class PrinterSimulator {
         // Move print head smoothly
         this.moveHead(currentPos.x, currentPos.y, currentPos.z);
 
+        if (this.cut !== null) this.cutAt(null);
+
         // Show partial extrusion if extruding
         if (command.extruding) {
+            if (!this.currentSegment.length) this.currentSegment.inside = command.part !== 'wall';
             // Update retraction indicator
             if (this.printHeadMaterial && this.isRetracted) {
                 this.printHeadMaterial.emissiveColor = new BABYLON.Color3(0.2, 0.1, 0.1);
@@ -796,6 +812,8 @@ class PrinterSimulator {
         }
 
         if (!this.isQuickPrinting) this.moveHead(to.x, to.y, to.z);
+        if (this.cut !== null) this.cutAt(null);
+        if (command.extruding && !this.currentSegment.length) this.currentSegment.inside = command.part !== 'wall';
 
         // Only create geometry when extruding
         if (command.extruding) {
@@ -821,7 +839,7 @@ class PrinterSimulator {
 
             // Freeze the completed segment immediately as static 3D tube
             if (this.useLineRendering && this.currentSegment.length > 1) {
-                const segmentCopy = [...this.currentSegment];
+                const segmentCopy = this.takeSegment();
                 this.allPathSegments.push(segmentCopy); // Keep permanent copy for final render
                 // During quickPrint, skip per-segment freezing — geometry is built in bulk at the end
                 if (!this.isQuickPrinting) {
@@ -865,7 +883,67 @@ class PrinterSimulator {
     // stripes. Infill comes through as two-point moves hidden inside, and stays
     // at three sides, which keeps big prints fast.
     tubeSides(segment) {
-        return segment.length > 2 ? 8 : 3;
+        return segment.length > 2 && !segment.inside ? 8 : 3;
+    }
+
+    takeSegment() {
+        const copy = [...this.currentSegment];
+        copy.inside = this.currentSegment.inside;
+        return copy;
+    }
+
+    /** What a tube needs to be hidden later: its height and how much of the mesh it is. */
+    tubeRecord(tube, segment) {
+        return { spans: [[segment[0].y, tube.getTotalIndices()]] };
+    }
+
+    /** Merging keeps the order the tubes come in, so their spans simply follow on. */
+    joinSpans(meshes) {
+        return { spans: meshes.flatMap(m => m.metadata.spans) };
+    }
+
+    /** How many layers have plastic on them. */
+    layersPrinted() {
+        if (!this.frozenMeshes.length && !this.mergedMeshes.length && !this.printedGeometry.length) return 0;
+        const last = this.commands[this.currentCommandIndex - 1];
+        return last ? Math.min(last.layer, this.layerTops.length) : 0;
+    }
+
+    /**
+     * Look inside: show only the first `layers` layers. Lines are stored in the order they were
+     * printed, so hiding the top of a print is drawing less of the list. null brings it all back.
+     */
+    cutAt(layers) {
+        if (layers === this.cut) return;
+        const opening = this.cut === null && layers !== null;
+        this.cut = layers;
+        const top = layers === null ? Infinity : (this.layerTops[layers - 1] || 0) + 1e-3;
+        for (const mesh of this.frozenMeshes) {
+            let count = 0;
+            for (const [y, n] of mesh.metadata.spans) if (y <= top) count += n;
+            mesh.subMeshes[0].indexCount = count;
+            mesh.isVisible = count > 0;
+        }
+        for (const mesh of this.printedGeometry) mesh.isVisible = mesh.position.y <= top;
+        for (const mesh of this.mergedMeshes) {
+            const { parts, tops } = mesh.metadata;
+            mesh.subMeshes = parts.filter((_, i) => tops[i] <= top);
+            mesh.isVisible = mesh.subMeshes.length > 0;
+        }
+        if (this.lineMesh) this.lineMesh.isVisible = layers === null;
+        this._updateOverhangVisibility();
+        if (opening) {
+            // The inside only shows from above.
+            const to = this.viewFor('close');
+            if (this.viewMode === 'close') {
+                to.radius = this.camera.radius;
+                to.alpha = this.camera.alpha;
+            }
+            to.beta = Math.min(this.camera.beta, 0.75);
+            this.viewMode = 'close';
+            if (this.onViewChange) this.onViewChange('close');
+            this.startViewMove(to);
+        }
     }
 
     addLineSegment(from, to, layer) {
@@ -1047,6 +1125,7 @@ class PrinterSimulator {
             tube.renderingGroupId = 1;
             tube.isPickable = false;
             tube.freezeWorldMatrix();
+            tube.metadata = this.tubeRecord(tube, segment);
 
             this.frozenMeshes.push(tube);
 
@@ -1065,6 +1144,7 @@ class PrinterSimulator {
      */
     mergeFrozenMeshes() {
         if (this.frozenMeshes.length <= 5) return;
+        const spans = this.joinSpans(this.frozenMeshes);
 
         // Merge all frozen meshes into one
         const superMesh = BABYLON.Mesh.MergeMeshes(
@@ -1082,6 +1162,7 @@ class PrinterSimulator {
             superMesh.renderingGroupId = 1;
             superMesh.isPickable = false;
             superMesh.freezeWorldMatrix();
+            superMesh.metadata = spans;
 
             // Replace all frozen meshes with the single merged one
             this.frozenMeshes = [superMesh];
@@ -1158,6 +1239,7 @@ class PrinterSimulator {
                 tube.renderingGroupId = 1;
                 tube.isPickable = false;
                 tube.freezeWorldMatrix();
+                tube.metadata = this.tubeRecord(tube, segment);
                 tubeMeshes.push(tube);
             } catch (e) {
                 // Skip invalid segments
@@ -1166,6 +1248,7 @@ class PrinterSimulator {
 
         // Merge all tubes into a single mesh
         if (tubeMeshes.length > 0) {
+            const spans = this.joinSpans(tubeMeshes);
             const merged = BABYLON.Mesh.MergeMeshes(
                 tubeMeshes,
                 true,   // disposeSource
@@ -1179,6 +1262,7 @@ class PrinterSimulator {
                 merged.renderingGroupId = 1;
                 merged.isPickable = false;
                 merged.freezeWorldMatrix();
+                merged.metadata = spans;
                 this.frozenMeshes.push(merged);
             }
         }
@@ -1438,6 +1522,7 @@ class PrinterSimulator {
 
         if (meshesToMerge.length === 0) return;
 
+        const tops = meshesToMerge.map(mesh => mesh.position.y);
         // Create merged mesh
         const merged = BABYLON.Mesh.MergeMeshes(
             meshesToMerge,
@@ -1450,6 +1535,7 @@ class PrinterSimulator {
 
         if (merged) {
             merged.name = `merged_layers_${startLayer}_${endLayer}`;
+            merged.metadata = { tops, parts: merged.subMeshes.slice() };
             merged.isPickable = false; // Don't allow selecting printed geometry
             this.mergedMeshes.push(merged);
 
@@ -1629,7 +1715,7 @@ class PrinterSimulator {
 
                 // Save final segment
                 if (this.currentSegment.length > 1) {
-                    const segmentCopy = [...this.currentSegment];
+                    const segmentCopy = this.takeSegment();
                     this.allPathSegments.push(segmentCopy);
                     this.currentSegment = [];
                 }
@@ -2614,6 +2700,7 @@ class PrinterSimulator {
      */
     removePrint() {
         this.disablePrintInteraction();
+        this.cutAt(null);
 
         // Dispose all frozen meshes
         this.frozenMeshes.forEach(mesh => {

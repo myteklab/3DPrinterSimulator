@@ -1032,6 +1032,9 @@ async function sliceSTL() {
         // Before loadGCode, whose overhang note takes its place when there is one
         showToast(`Sliced into ${layers.length} layers. Press Print.`, 'success', 3000);
         loadGCode(gcodeText);
+        if (tempSlicer.tooBigForPattern) {
+            showToast(`This part is too big for ${infillPattern} infill here, so it got a grid. ${infillPattern[0].toUpperCase()}${infillPattern.slice(1)} works on smaller parts.`, 'info', 7000);
+        }
 
         updateSliceButton(false, 'Sliced');
         updateSliceStatus(`Generated ${layers.length} layers`);
@@ -1456,6 +1459,7 @@ function loadGCode(gcodeText) {
     }
 
     simulator.loadCommands(commands);
+    setEstimate(parser.estimate());
     const overhangs = findOverhangs(gcodeText);
     simulator.setOverhangs(overhangs, overhangColor().hex);
     simulator.setOverhangsVisible(document.getElementById('show-overhangs')?.checked !== false);
@@ -2761,6 +2765,13 @@ function initPrinterPicker() {
     }));
     document.querySelectorAll('#view-switch button').forEach(b => b.addEventListener('click', () => simulator.setView(b.dataset.view)));
     simulator.onViewChange = markView;
+    simulator.onPrintState = showCutaway;
+    document.getElementById('cut-slider').addEventListener('input', (e) => {
+        const left = Number(e.target.value), all = Number(e.target.max);
+        simulator.cutAt(left < all ? left : null);
+        labelCutaway(left, all);
+    });
+    document.getElementById('dock-filament-type').addEventListener('change', showEstimate);
     markPrinter();
     markView(simulator.viewMode);
 }
@@ -2779,6 +2790,55 @@ function markPrinter() {
         b.setAttribute('aria-pressed', on);
     });
     document.getElementById('printer-about').textContent = PRINTER_STYLES[printerStyle].about;
+}
+
+/** The Look inside slider: there while a print stands still, gone while one is running. */
+function showCutaway(layers) {
+    const box = document.getElementById('cutaway');
+    const slider = document.getElementById('cut-slider');
+    box.hidden = layers < 2;
+    if (box.hidden) return;
+    const left = simulator.cut === null ? layers : simulator.cut;
+    if (Number(slider.max) === layers && Number(slider.value) === left) return;
+    slider.max = layers;
+    slider.value = left;
+    labelCutaway(left, layers);
+}
+
+function labelCutaway(left, all) {
+    document.getElementById('cut-value').textContent = left < all ? `layer ${left} of ${all}` : 'whole print';
+}
+
+// Grams in a cubic centimeter. Price is a common one for a 1 kg spool; filament is sold by weight.
+const FILAMENT_DENSITY = { pla: 1.24, petg: 1.27, abs: 1.04, tpu: 1.21 };
+const DOLLARS_PER_KG = 20;
+let estimate = null;       // {seconds, volume} of the loaded print
+let lastEstimate = null;   // the one before it, to compare with
+
+function estimateText({ seconds, volume }) {
+    const type = document.getElementById('dock-filament-type').value;
+    const grams = volume / 1000 * (FILAMENT_DENSITY[type] || FILAMENT_DENSITY.pla);
+    const minutes = Math.max(1, Math.round(seconds / 60));
+    const time = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+    const meters = volume / (Math.PI * 0.875 * 0.875) / 1000;
+    return `${time} \u00B7 ${grams.toFixed(grams < 10 ? 1 : 0)} g \u00B7 ${meters.toFixed(1)} m \u00B7 $${(grams / 1000 * DOLLARS_PER_KG).toFixed(2)}`;
+}
+
+function setEstimate(next) {
+    // Slicing twice with nothing changed keeps the older one to compare with.
+    if (estimate && next && estimateText(estimate) !== estimateText(next)) lastEstimate = estimate;
+    if (!next) lastEstimate = null;
+    estimate = next;
+    showEstimate();
+}
+
+function showEstimate() {
+    document.getElementById('print-estimate').hidden = !estimate;
+    if (!estimate) return;
+    document.getElementById('estimate-now').textContent = estimateText(estimate);
+    const before = document.getElementById('estimate-before');
+    before.hidden = !lastEstimate;
+    if (lastEstimate) before.textContent = `Last slice: ${estimateText(lastEstimate)}`;
 }
 
 function markView(mode) {

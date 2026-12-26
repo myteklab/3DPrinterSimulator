@@ -1975,10 +1975,30 @@ details.link-loader[open] > summary { margin-bottom: 6px; }
 #printer-styles button:hover { color: #fff; }
 #printer-styles button.active { border-color: var(--accent); background: rgba(77, 141, 255, 0.16); color: #fff; }
 
-#view-switch {
+#view-bar {
     position: absolute;
     left: 14px;
+    right: 14px;
     bottom: 14px;
     z-index: 90;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px;
+    pointer-events: none; /* the gaps between the cards still turn the view */
 }
+#view-bar > * { pointer-events: auto; }
+.view-card {
+    padding: 7px 11px;
+    background: var(--field);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    color: #fff;
+    font-size: 12px;
+}
+.view-card[hidden], #estimate-before[hidden] { display: none; }
+#cutaway label { display: block; }
+#cut-slider { width: 210px; margin: 4px 0 0; }
+#print-estimate { margin-left: auto; font-variant-numeric: tabular-nums; }
+#estimate-before { color: var(--text-2); margin-top: 3px; }
 #view-switch button { padding: 6px 12px; }

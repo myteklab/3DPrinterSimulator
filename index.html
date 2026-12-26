@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>3D Printer Simulator</title>
-    <link rel="stylesheet" href="css/style.css?v=21">
+    <link rel="stylesheet" href="css/style.css?v=24">
     <script src="https://cdn.jsdelivr.net/npm/babylonjs@9.37.0/babylon.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/babylonjs-materials@9.37.0/babylonjs.materials.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@9.37.0/babylonjs.serializers.min.js"></script>
@@ -307,9 +307,19 @@
             <canvas id="renderCanvas"></canvas>
             <div id="starter-hint" class="starter-hint" hidden>This little house is a 3D model. Press <strong>Slice</strong> to cut it into layers, then <strong>Print</strong>. Or try <strong>Learning</strong> (top left) to print a cube one layer at a time. <button type="button" onclick="this.parentNode.hidden = true" aria-label="Close">&times;</button></div>
 
-            <div id="view-switch" class="segmented" role="group" aria-label="Camera">
-                <button type="button" data-view="printer">Whole printer</button>
-                <button type="button" data-view="close">Close up</button>
+            <div id="view-bar">
+                <div id="view-switch" class="segmented" role="group" aria-label="Camera">
+                    <button type="button" data-view="printer">Whole printer</button>
+                    <button type="button" data-view="close">Close up</button>
+                </div>
+                <div id="cutaway" class="view-card" hidden>
+                    <label for="cut-slider">Look inside: <span id="cut-value">whole print</span></label>
+                    <input type="range" id="cut-slider" min="1" max="1" value="1" step="1">
+                </div>
+                <div id="print-estimate" class="view-card" hidden>
+                    <div><span id="estimate-now"></span> <span class="help-icon help-icon-sm" onclick="showHelp('estimate')">?</span></div>
+                    <div id="estimate-before" hidden></div>
+                </div>
             </div>
 
             <!-- Floating HUD (upper-right) -->
@@ -523,12 +533,12 @@
         </div>
     </div>
 
-    <script src="js/GCodeParser.js?v=21"></script>
-    <script src="js/GCodeGenerator.js?v=21"></script>
-    <script src="js/STLSlicer.js?v=21"></script>
-    <script src="js/PrinterModels.js?v=21"></script>
-    <script src="js/PrinterSimulator.js?v=21"></script>
-    <script src="js/main.js?v=23"></script>
+    <script src="js/GCodeParser.js?v=24"></script>
+    <script src="js/GCodeGenerator.js?v=24"></script>
+    <script src="js/STLSlicer.js?v=24"></script>
+    <script src="js/PrinterModels.js?v=24"></script>
+    <script src="js/PrinterSimulator.js?v=24"></script>
+    <script src="js/main.js?v=24"></script>
 
     <script>
     // Help content database
@@ -547,7 +557,7 @@
         },
         'infill': {
             title: 'Infill',
-            content: '<div class="help-section"><h3>What is infill?</h3><p>Most printed parts are <strong>mostly air inside</strong>. Infill is the pattern of thin walls that holds the outside up. Density says how much: 20% means about a fifth of the inside is plastic.</p><p>More infill is stronger and heavier, and it takes more plastic and more time.</p></div><div class="help-section"><h3>The patterns</h3><ul><li><strong>Grid</strong>: crossing lines. Strong both ways, quick to print.</li><li><strong>Lines</strong>: one direction. The fastest and the weakest.</li><li><strong>Honeycomb</strong>: hexagons, like a beehive. Very strong for the plastic it uses.</li><li><strong>Concentric</strong>: rings that follow the outline. Good for parts that bend.</li><li><strong>Zigzag</strong>: diagonal lines.</li></ul><p>The last few layers are solid, so a finished print hides its infill. To see it, use <strong>Previous</strong> to go back down a few layers.</p></div>'
+            content: '<div class="help-section"><h3>What is infill?</h3><p>Most printed parts are <strong>mostly air inside</strong>. Infill is the pattern of thin walls that holds the outside up. Density says how much: 20% means about a fifth of the inside is plastic.</p><p>More infill is stronger and heavier, and it takes more plastic and more time.</p></div><div class="help-section"><h3>The patterns</h3><ul><li><strong>Grid</strong>: crossing lines. Strong both ways, quick to print.</li><li><strong>Lines</strong>: one direction. The fastest and the weakest.</li><li><strong>Honeycomb</strong>: hexagons, like a beehive. Very strong for the plastic it uses.</li><li><strong>Concentric</strong>: rings that follow the outline. Good for parts that bend.</li><li><strong>Zigzag</strong>: diagonal lines.</li></ul><p>The last few layers are solid, so a finished print hides its infill. To see it, drag <strong>Look inside</strong> under the 3D view, or in Learning use <strong>Previous</strong>.</p></div>'
         },
         'layers': {
             title: 'Layers',
@@ -576,6 +586,10 @@
         'printer-status': {
             title: 'Printer status',
             content: '<div class="help-section"><p>The layer and the G-code line the printer is on, where the nozzle is, the temperatures, and how far along the print is.</p></div>'
+        },
+        'estimate': {
+            title: 'Time, plastic and cost',
+            content: '<div class="help-section"><p>What this print would take: <strong>time</strong>, <strong>grams</strong> of plastic, <strong>meters</strong> of filament off the spool, and the <strong>cost</strong> in US dollars at $20 for a 1 kg spool.</p><p>The time follows the speeds in the G-code, 25 mm a second while printing. Heating up adds a few minutes, and a faster printer takes less.</p><p>Change the infill, the layer height or the size, press Slice, and compare with the line for your last slice. Thinner layers take longer but use about the same plastic. More infill takes more of both.</p><p>A slicer for a real printer will say more plastic for the same model: it draws two or three walls, and this one draws one so you can see inside.</p></div>'
         },
         'slicer': {
             title: 'Slicer',
