@@ -37,6 +37,7 @@ class PrinterSimulator {
         this.printMaterial = null; // Reusable material for print mesh
         this.activeMaterial = null; // Cached material for active tube mesh
         this.frozenMaterial = null; // Shared material for all frozen geometry (non-rainbow)
+        this.rainbowMaterial = null; // White; the colors are in the tubes themselves
         this.overhangLayers = []; // {z, mesh}: walls printed over air, see setOverhangs
         this.overhangsVisible = true;
         this._printedZ = null;    // highest layer printed so far; null shows every overhang
@@ -81,6 +82,9 @@ class PrinterSimulator {
 
         this.initScene();
         this.startRenderLoop();
+        // The canvas also changes size without the window doing so, when a panel beside it does.
+        if (window.ResizeObserver) new ResizeObserver(() => this.refit()).observe(canvas);
+        else window.addEventListener('resize', () => this.refit());
     }
 
     /**
@@ -105,7 +109,8 @@ class PrinterSimulator {
         // A share of the distance per event is smooth on both a trackpad and a mouse wheel.
         this.camera.wheelDeltaPercentage = 0.01;
         this.camera.lowerRadiusLimit = 20;
-        this.camera.upperRadiusLimit = 1600;
+        this.camera.upperRadiusLimit = 2600;
+        this.camera.upperBetaLimit = 1.54; // level with the plate, not under it
         this.camera.minZ = 2;
 
         // Enable right-click panning
@@ -250,7 +255,9 @@ class PrinterSimulator {
             this._parkCheck = 0;
             this.parkHead(this.presenting);
         }
+        this.body.smooth = this.isPlaying ? Math.min(1, Math.max(0, (this.speed - 2) / 6)) * 0.3 : 0;
         this.body.step(dt, this.isPlaying);
+        this.glowHead(dt);
         this.updateView(dt);
 
         this._screenCheck = (this._screenCheck || 0) + dt;
@@ -269,13 +276,30 @@ class PrinterSimulator {
     }
 
     /**
+     * The hot end turns blue while it travels without printing. It fades there and back: at speed
+     * 100 a straight swap flashed red and blue 30 times a second, which can set off a seizure.
+     */
+    glowHead(dt) {
+        const blue = this.isRetracted && this.isPlaying && this.speed <= 10;
+        const to = blue ? new BABYLON.Color3(0.2, 0.5, 1) : new BABYLON.Color3(0.2, 0.1, 0.1);
+        const mat = this.printHeadMaterial;
+        mat.emissiveColor = BABYLON.Color3.Lerp(mat.emissiveColor, to, 1 - Math.exp(-dt / 0.6));
+    }
+
+    /**
      * Camera for a view: 'printer' is the whole machine, 'close' is the print, or the models
      * and plate before there is one. Targets are measured from the room, which the camera rides on.
      */
     viewFor(mode) {
         const v = this.body.style.view;
         if (mode === 'printer') {
-            return { alpha: v.alpha, beta: v.beta, radius: v.radius, target: new BABYLON.Vector3(...v.target) };
+            const view = { alpha: v.alpha, beta: v.beta, target: new BABYLON.Vector3(...v.target) };
+            const bar = document.getElementById('view-bar');
+            const height = this.engine.getRenderHeight() || 1;
+            const covered = bar && getComputedStyle(bar).position === 'absolute' ? Math.min(0.3, 60 / (this.canvas.clientHeight || height)) : 0;
+            view.radius = Math.max(v.radius, this.body.fitRadius(view, this.camera.fov, this.engine.getRenderWidth() / height, covered));
+            this._fitted = view.radius;
+            return view;
         }
         const box = this.printBox;
         if (!box) {
@@ -290,6 +314,21 @@ class PrinterSimulator {
             target.z = 0; // the plate slides either side of the nozzle
         }
         return { alpha: v.alpha, beta: 1.2, radius: Math.max(150, Math.min(520, box.size * 3)), target };
+    }
+
+    /** New canvas size. The whole printer stays in frame unless the student has zoomed. */
+    refit() {
+        this.engine.resize();
+        if (this.viewMode !== 'printer' || this._viewMove || Math.abs(this.camera.radius - this._fitted) > 1) return;
+        this.camera.radius = this.viewFor('printer').radius;
+    }
+
+    /** Paused: the head moves off the print, as a real one does, so that it can be seen. */
+    stepAside() {
+        this.pause();
+        if (this.currentCommandIndex === 0) return;
+        this.parkHead();
+        this.followPrint();
     }
 
     jumpToView(to) {
@@ -463,6 +502,8 @@ class PrinterSimulator {
             this.frozenMaterial.dispose();
             this.frozenMaterial = null;
         }
+
+        this.dropSharedMaterials();
 
         // Dispose print material
         if (this.printMaterial) {
@@ -743,12 +784,8 @@ class PrinterSimulator {
 
         // Show partial extrusion if extruding
         if (command.extruding) {
-            if (!this.currentSegment.length) this.currentSegment.inside = command.part !== 'wall';
-            // Update retraction indicator
-            if (this.printHeadMaterial && this.isRetracted) {
-                this.printHeadMaterial.emissiveColor = new BABYLON.Color3(0.2, 0.1, 0.1);
-                this.isRetracted = false;
-            }
+            if (!this.currentSegment.length) this.startSegment(command);
+            this.isRetracted = false;
 
             // Add incremental line segment (only the new portion since last update)
             if (this.useLineRendering && progress > 0.01) { // Start showing at 1% progress
@@ -777,11 +814,7 @@ class PrinterSimulator {
                 }
             }
         } else {
-            // Travel move - show retraction indicator
-            if (this.printHeadMaterial && !this.isRetracted) {
-                this.printHeadMaterial.emissiveColor = new BABYLON.Color3(0.2, 0.5, 1.0);
-                this.isRetracted = true;
-            }
+            this.isRetracted = true;
             // Reset interpolation position for travel moves
             this.lastInterpolatedPosition = null;
         }
@@ -813,15 +846,11 @@ class PrinterSimulator {
 
         if (!this.isQuickPrinting) this.moveHead(to.x, to.y, to.z);
         if (this.cut !== null) this.cutAt(null);
-        if (command.extruding && !this.currentSegment.length) this.currentSegment.inside = command.part !== 'wall';
+        if (command.extruding && !this.currentSegment.length) this.startSegment(command);
 
         // Only create geometry when extruding
         if (command.extruding) {
-            // Extruding - show normal print head color
-            if (this.printHeadMaterial && this.isRetracted) {
-                this.printHeadMaterial.emissiveColor = new BABYLON.Color3(0.2, 0.1, 0.1); // Normal red glow
-                this.isRetracted = false;
-            }
+            this.isRetracted = false;
 
             if (this.useLineRendering) {
                 // For line rendering, add to current segment
@@ -831,11 +860,7 @@ class PrinterSimulator {
                 this.createExtrusionGeometry(from, to, command.layer);
             }
         } else {
-            // Travel move - retract and show visual indicator
-            if (this.printHeadMaterial && !this.isRetracted) {
-                this.printHeadMaterial.emissiveColor = new BABYLON.Color3(0.2, 0.5, 1.0); // Blue glow for retraction
-                this.isRetracted = true;
-            }
+            this.isRetracted = true;
 
             // Freeze the completed segment immediately as static 3D tube
             if (this.useLineRendering && this.currentSegment.length > 1) {
@@ -886,15 +911,71 @@ class PrinterSimulator {
         return segment.length > 2 && !segment.inside ? 8 : 3;
     }
 
+    startSegment({ part, layer }) {
+        this.currentSegment.inside = part !== 'wall';
+        this.currentSegment.layer = layer;
+    }
+
     takeSegment() {
         const copy = [...this.currentSegment];
         copy.inside = this.currentSegment.inside;
+        copy.layer = this.currentSegment.layer;
         return copy;
     }
 
     /** What a tube needs to be hidden later: its height and how much of the mesh it is. */
     tubeRecord(tube, segment) {
         return { spans: [[segment[0].y, tube.getTotalIndices()]] };
+    }
+
+    makePlastic(name, color) {
+        const mat = new BABYLON.StandardMaterial(name, this.scene);
+        mat.diffuseColor = color.clone();
+        mat.emissiveColor = color.scale(1 - this.lightingSettings.detailLevel);
+        mat.specularColor = new BABYLON.Color3(0, 0, 0);
+        mat.backFaceCulling = false;
+        mat.freeze();
+        return mat;
+    }
+
+    /** Material for a finished line. Rainbow colors go on the tube, so that merging keeps them. */
+    plasticFor(tube, segment) {
+        if (!this.rainbowMode) {
+            if (!this.frozenMaterial) this.frozenMaterial = this.makePlastic('frozenPrintMat', this.lockedPrintColor || this.filamentColor);
+            return this.frozenMaterial;
+        }
+        this.paint(tube, this.getLayerColor(segment.layer || 0));
+        if (!this.rainbowMaterial) this.rainbowMaterial = this.makePlastic('rainbowPrintMat', BABYLON.Color3.White());
+        return this.rainbowMaterial;
+    }
+
+    paint(tube, { r, g, b }) {
+        const colors = new Float32Array(tube.getTotalVertices() * 4);
+        for (let i = 0; i < colors.length; i += 4) colors.set([r, g, b, 1], i);
+        tube.setVerticesData(BABYLON.VertexBuffer.ColorKind, colors);
+    }
+
+    /** One mesh from many finished lines. With any rainbow among them, the plain ones are painted too. */
+    mergePlastic(meshes) {
+        const spans = this.joinSpans(meshes);
+        const painted = m => m.isVerticesDataPresent(BABYLON.VertexBuffer.ColorKind);
+        const rainbow = meshes.some(painted);
+        if (rainbow) {
+            for (const m of meshes) if (!painted(m)) this.paint(m, this.lockedPrintColor || this.filamentColor);
+        }
+        const merged = BABYLON.Mesh.MergeMeshes(meshes, true, true);
+        if (!merged) return null;
+        merged.material = rainbow ? this.rainbowMaterial : this.frozenMaterial;
+        merged.renderingGroupId = 1;
+        merged.isPickable = false;
+        merged.freezeWorldMatrix();
+        merged.metadata = spans;
+        return merged;
+    }
+
+    dropSharedMaterials() {
+        if (this.rainbowMaterial) this.rainbowMaterial.dispose();
+        this.rainbowMaterial = null;
     }
 
     /** Merging keeps the order the tubes come in, so their spans simply follow on. */
@@ -918,18 +999,13 @@ class PrinterSimulator {
         const opening = this.cut === null && layers !== null;
         this.cut = layers;
         const top = layers === null ? Infinity : (this.layerTops[layers - 1] || 0) + 1e-3;
-        for (const mesh of this.frozenMeshes) {
+        for (const mesh of [...this.frozenMeshes, ...this.mergedMeshes]) {
             let count = 0;
             for (const [y, n] of mesh.metadata.spans) if (y <= top) count += n;
             mesh.subMeshes[0].indexCount = count;
             mesh.isVisible = count > 0;
         }
         for (const mesh of this.printedGeometry) mesh.isVisible = mesh.position.y <= top;
-        for (const mesh of this.mergedMeshes) {
-            const { parts, tops } = mesh.metadata;
-            mesh.subMeshes = parts.filter((_, i) => tops[i] <= top);
-            mesh.isVisible = mesh.subMeshes.length > 0;
-        }
         if (this.lineMesh) this.lineMesh.isVisible = layers === null;
         this._updateOverhangVisibility();
         if (opening) {
@@ -1077,41 +1153,6 @@ class PrinterSimulator {
         if (!segment || segment.length < 2) return;
 
         const radius = this.lineThickness / 2;
-        const colorToUse = this.lockedPrintColor || this.filamentColor;
-        const emissiveStrength = 1 - this.lightingSettings.detailLevel;
-
-        // Create or reuse the shared frozen material (non-rainbow mode)
-        if (this.rainbowMode) {
-            // Rainbow: each segment gets its own color based on progress
-            const currentLayer = Math.floor(this.currentCommandIndex / 100);
-            const layerColor = this.getLayerColor(currentLayer);
-            const mat = new BABYLON.StandardMaterial(`frozenRainbow_${this.frozenMeshes.length}`, this.scene);
-            mat.diffuseColor = layerColor;
-            mat.emissiveColor = new BABYLON.Color3(
-                layerColor.r * emissiveStrength,
-                layerColor.g * emissiveStrength,
-                layerColor.b * emissiveStrength
-            );
-            mat.specularColor = new BABYLON.Color3(0, 0, 0);
-            mat.backFaceCulling = false;
-            mat.freeze();
-            this._currentFreezeMaterial = mat;
-        } else {
-            // Non-rainbow: share one material across all frozen segments
-            if (!this.frozenMaterial) {
-                this.frozenMaterial = new BABYLON.StandardMaterial("frozenPrintMat", this.scene);
-                this.frozenMaterial.diffuseColor = colorToUse.clone();
-                this.frozenMaterial.emissiveColor = new BABYLON.Color3(
-                    colorToUse.r * emissiveStrength,
-                    colorToUse.g * emissiveStrength,
-                    colorToUse.b * emissiveStrength
-                );
-                this.frozenMaterial.specularColor = new BABYLON.Color3(0, 0, 0);
-                this.frozenMaterial.backFaceCulling = false;
-                this.frozenMaterial.freeze();
-            }
-            this._currentFreezeMaterial = this.frozenMaterial;
-        }
 
         try {
             const tube = BABYLON.MeshBuilder.CreateTube(`frozenSeg_${this.frozenMeshes.length}`, {
@@ -1121,7 +1162,7 @@ class PrinterSimulator {
                 cap: BABYLON.Mesh.NO_CAP,
                 updatable: false
             }, this.scene);
-            tube.material = this._currentFreezeMaterial;
+            tube.material = this.plasticFor(tube, segment);
             tube.renderingGroupId = 1;
             tube.isPickable = false;
             tube.freezeWorldMatrix();
@@ -1144,29 +1185,8 @@ class PrinterSimulator {
      */
     mergeFrozenMeshes() {
         if (this.frozenMeshes.length <= 5) return;
-        const spans = this.joinSpans(this.frozenMeshes);
-
-        // Merge all frozen meshes into one
-        const superMesh = BABYLON.Mesh.MergeMeshes(
-            this.frozenMeshes,
-            true,  // disposeSource (meshes only, materials survive if still referenced)
-            true,  // allow32BitsIndices
-            undefined,
-            false,
-            false  // Not multiMultiMaterial — apply single material after merge
-        );
-
-        if (superMesh) {
-            // Apply the shared frozen material (or the first available material)
-            superMesh.material = this.frozenMaterial || superMesh.material;
-            superMesh.renderingGroupId = 1;
-            superMesh.isPickable = false;
-            superMesh.freezeWorldMatrix();
-            superMesh.metadata = spans;
-
-            // Replace all frozen meshes with the single merged one
-            this.frozenMeshes = [superMesh];
-        }
+        const merged = this.mergePlastic(this.frozenMeshes);
+        if (merged) this.frozenMeshes = [merged];
     }
 
     /**
@@ -1186,23 +1206,6 @@ class PrinterSimulator {
         this.engine.stopRenderLoop();
 
         const radius = this.lineThickness / 2;
-        const colorToUse = this.lockedPrintColor || this.filamentColor;
-        const emissiveStrength = 1 - this.lightingSettings.detailLevel;
-
-        // Create shared material for all bulk geometry
-        if (!this.frozenMaterial) {
-            this.frozenMaterial = new BABYLON.StandardMaterial("frozenPrintMat", this.scene);
-            this.frozenMaterial.diffuseColor = colorToUse.clone();
-            this.frozenMaterial.emissiveColor = new BABYLON.Color3(
-                colorToUse.r * emissiveStrength,
-                colorToUse.g * emissiveStrength,
-                colorToUse.b * emissiveStrength
-            );
-            this.frozenMaterial.specularColor = new BABYLON.Color3(0, 0, 0);
-            this.frozenMaterial.backFaceCulling = false;
-            this.frozenMaterial.freeze();
-        }
-
         const tubeMeshes = [];
 
         for (let i = 0; i < segments.length; i++) {
@@ -1210,24 +1213,6 @@ class PrinterSimulator {
             if (!segment || segment.length < 2) continue;
 
             try {
-                let mat = this.frozenMaterial;
-
-                // Rainbow mode: per-segment color
-                if (this.rainbowMode) {
-                    const layer = Math.floor(i * 100 / segments.length);
-                    const layerColor = this.getLayerColor(layer);
-                    mat = new BABYLON.StandardMaterial(`bulkRainbow_${i}`, this.scene);
-                    mat.diffuseColor = layerColor;
-                    mat.emissiveColor = new BABYLON.Color3(
-                        layerColor.r * emissiveStrength,
-                        layerColor.g * emissiveStrength,
-                        layerColor.b * emissiveStrength
-                    );
-                    mat.specularColor = new BABYLON.Color3(0, 0, 0);
-                    mat.backFaceCulling = false;
-                    mat.freeze();
-                }
-
                 const tube = BABYLON.MeshBuilder.CreateTube(`bulk_${i}`, {
                     path: segment,
                     radius: radius,
@@ -1235,7 +1220,7 @@ class PrinterSimulator {
                     cap: BABYLON.Mesh.NO_CAP,
                     updatable: false
                 }, this.scene);
-                tube.material = mat;
+                tube.material = this.plasticFor(tube, segment);
                 tube.renderingGroupId = 1;
                 tube.isPickable = false;
                 tube.freezeWorldMatrix();
@@ -1248,23 +1233,8 @@ class PrinterSimulator {
 
         // Merge all tubes into a single mesh
         if (tubeMeshes.length > 0) {
-            const spans = this.joinSpans(tubeMeshes);
-            const merged = BABYLON.Mesh.MergeMeshes(
-                tubeMeshes,
-                true,   // disposeSource
-                true,   // allow32BitsIndices
-                undefined,
-                false,
-                false
-            );
-            if (merged) {
-                merged.material = this.frozenMaterial || merged.material;
-                merged.renderingGroupId = 1;
-                merged.isPickable = false;
-                merged.freezeWorldMatrix();
-                merged.metadata = spans;
-                this.frozenMeshes.push(merged);
-            }
+            const merged = this.mergePlastic(tubeMeshes);
+            if (merged) this.frozenMeshes.push(merged);
         }
 
         // Resume rendering — model appears all at once
@@ -1315,8 +1285,7 @@ class PrinterSimulator {
 
         // Update color on the cached material
         if (this.rainbowMode) {
-            const currentLayer = Math.floor(this.currentCommandIndex / 100);
-            const layerColor = this.getLayerColor(currentLayer);
+            const layerColor = this.getLayerColor(this.currentSegment.layer || 0);
             this.activeMaterial.diffuseColor = layerColor;
             this.activeMaterial.emissiveColor = new BABYLON.Color3(
                 layerColor.r * emissiveStrength,
@@ -1478,8 +1447,8 @@ class PrinterSimulator {
         const distance = BABYLON.Vector3.Distance(from, to);
         const cylinder = BABYLON.MeshBuilder.CreateCylinder("extrusion", {
             height: distance,
-            diameter: this.nozzleDiameter * this.lineThickness,
-            tessellation: 4
+            diameter: this.lineThickness,
+            tessellation: 6
         }, this.scene);
 
         const midpoint = BABYLON.Vector3.Center(from, to);
@@ -1493,21 +1462,11 @@ class PrinterSimulator {
             cylinder.rotate(axis, angle, BABYLON.Space.WORLD);
         }
 
-        const material = new BABYLON.StandardMaterial("extrusionMat", this.scene);
-
-        // Apply color based on rainbow mode
-        if (this.rainbowMode) {
-            const hue = (layer * 20) % 360;
-            material.diffuseColor = this.hslToRgb(hue, 70, 60);
-        } else {
-            material.diffuseColor = this.filamentColor;
-        }
-
-        material.specularColor = new BABYLON.Color3(0.2, 0.2, 0.2);
-        cylinder.material = material;
+        cylinder.material = this.plasticFor(cylinder, { layer });
+        cylinder.renderingGroupId = 1;
         cylinder.isPickable = false; // Don't allow selecting printed geometry
 
-        cylinder.metadata = { layer: layer };
+        cylinder.metadata = { layer, spans: [[midpoint.y, cylinder.getTotalIndices()]] };
         this.printedGeometry.push(cylinder);
     }
 
@@ -1522,21 +1481,10 @@ class PrinterSimulator {
 
         if (meshesToMerge.length === 0) return;
 
-        const tops = meshesToMerge.map(mesh => mesh.position.y);
-        // Create merged mesh
-        const merged = BABYLON.Mesh.MergeMeshes(
-            meshesToMerge,
-            true,
-            true,
-            undefined,
-            false,
-            true
-        );
+        const merged = this.mergePlastic(meshesToMerge);
 
         if (merged) {
             merged.name = `merged_layers_${startLayer}_${endLayer}`;
-            merged.metadata = { tops, parts: merged.subMeshes.slice() };
-            merged.isPickable = false; // Don't allow selecting printed geometry
             this.mergedMeshes.push(merged);
 
             // Remove original meshes from tracking
@@ -1606,10 +1554,6 @@ class PrinterSimulator {
         // No adaptive throttling needed — always render at full speed.
         this.engine.runRenderLoop(() => {
             this.scene.render();
-        });
-
-        window.addEventListener('resize', () => {
-            this.engine.resize();
         });
     }
 
@@ -1768,6 +1712,12 @@ class PrinterSimulator {
 
         this.isHeating = true;
         if (this.currentCommandIndex === 0) this.goToStart(PARK_RATE);
+        else if (this.currentHotendTemp > this.targetHotendTemp - 10) {
+            // A paused printer stays hot.
+            this.isHeating = false;
+            if (onComplete) onComplete();
+            return;
+        }
         const startTime = Date.now();
 
         // Simulate heat-up (takes about 2-3 seconds)
@@ -2453,30 +2403,11 @@ class PrinterSimulator {
             );
         }
 
-        // Update shared frozen material
-        if (this.frozenMaterial && this.frozenMaterial.diffuseColor) {
-            this.frozenMaterial.unfreeze();
-            const baseColor = this.frozenMaterial.diffuseColor;
-            this.frozenMaterial.emissiveColor = new BABYLON.Color3(
-                baseColor.r * emissiveStrength,
-                baseColor.g * emissiveStrength,
-                baseColor.b * emissiveStrength
-            );
-            this.frozenMaterial.freeze();
-        }
-
-        // Update any rainbow-specific materials on frozen meshes
-        if (this.frozenMeshes && this.rainbowMode) {
-            for (const mesh of this.frozenMeshes) {
-                if (mesh.material && mesh.material !== this.frozenMaterial && mesh.material.diffuseColor) {
-                    const baseColor = mesh.material.diffuseColor;
-                    mesh.material.emissiveColor = new BABYLON.Color3(
-                        baseColor.r * emissiveStrength,
-                        baseColor.g * emissiveStrength,
-                        baseColor.b * emissiveStrength
-                    );
-                }
-            }
+        for (const mat of [this.frozenMaterial, this.rainbowMaterial]) {
+            if (!mat) continue;
+            mat.unfreeze();
+            mat.emissiveColor = mat.diffuseColor.scale(emissiveStrength);
+            mat.freeze();
         }
 
         // Update print material (legacy, used by finalQualityRender)
@@ -2718,6 +2649,8 @@ class PrinterSimulator {
             this.frozenMaterial.dispose();
             this.frozenMaterial = null;
         }
+
+        this.dropSharedMaterials();
 
         // Dispose merged meshes
         this.mergedMeshes.forEach(mesh => {

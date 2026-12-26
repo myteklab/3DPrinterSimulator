@@ -42,8 +42,8 @@ const PRINTER_STYLES = {
 };
 const DEFAULT_PRINTER = 'frame';
 
-// Fast playback asks for far more travel than a machine could do, and following it exactly makes
-// the plate flicker. Below this the nozzle sits right on the line being drawn.
+// Quicker than playback asks for at real speed, so there the nozzle sits right on the line being
+// drawn. Faster playback eases the sideways moves as well, see step().
 const PRINT_RATE = 700;
 const PARK_RATE = 260;
 
@@ -65,6 +65,8 @@ class PrinterBody {
         this.pos = new BABYLON.Vector3(this.style.park.x, 110, this.style.park.z);
         this.target = this.pos.clone();
         this.rate = PARK_RATE;
+        this.smooth = 0;               // seconds the head takes to settle sideways; 0 follows exactly
+        this.eased = this.pos.clone();
         this.makeMaterials(filament);
 
         const parts = this.style.build(this);
@@ -183,7 +185,7 @@ class PrinterBody {
         const top = BABYLON.MeshBuilder.CreateDisc('desk', { radius: size / 2, tessellation: 48 }, this.scene);
         top.rotation.x = Math.PI / 2;
         top.position.y = y;
-        this.keep(top, mat, this.stage);
+        this.deskTop = this.keep(top, mat, this.stage);
     }
 
     /** The printer's own display. Its text comes from showStatus. */
@@ -269,10 +271,50 @@ class PrinterBody {
         const gap = BABYLON.Vector3.Distance(this.pos, this.target);
         if (gap < 1e-4) return;
         const reach = this.rate * Math.min(dt, 0.1);
-        if (gap <= reach) this.pos.copyFrom(this.target);
-        else BABYLON.Vector3.LerpToRef(this.pos, this.target, reach / gap, this.pos);
+        if (this.smooth) {
+            // Hundreds of lines a second would throw the plate, and the picture with it, from side
+            // to side every frame. Eased twice, because once still leaves a shiver. Height is exact,
+            // or the nozzle would drag through the print.
+            const k = 1 - Math.exp(-dt / this.smooth);
+            for (const axis of ['x', 'z']) {
+                this.eased[axis] += (this.target[axis] - this.eased[axis]) * k;
+                this.pos[axis] += (this.eased[axis] - this.pos[axis]) * k;
+            }
+            const rise = this.target.y - this.pos.y;
+            this.pos.y += Math.sign(rise) * Math.min(Math.abs(rise), reach);
+        } else {
+            if (gap <= reach) this.pos.copyFrom(this.target);
+            else BABYLON.Vector3.LerpToRef(this.pos, this.target, reach / gap, this.pos);
+            this.eased.copyFrom(this.pos);
+        }
         if (busy && this.reel) this.reel.rotation.z += Math.min(gap, reach) * 0.002;
         this.place();
+    }
+
+    /**
+     * Camera distance that gets the whole machine in the window. bottom is the share of the
+     * height taken by the buttons laid over the view.
+     */
+    fitRadius(view, fov, aspect, bottom) {
+        const { alpha, beta } = view;
+        const back = new BABYLON.Vector3(Math.cos(alpha) * Math.sin(beta), Math.cos(beta), Math.sin(alpha) * Math.sin(beta));
+        const right = BABYLON.Vector3.Cross(back, BABYLON.Vector3.Up()).normalize();
+        const up = BABYLON.Vector3.Cross(right, back).normalize();
+        const t = Math.tan(fov / 2) * 0.96;
+        const origin = this.room.position.add(view.target);
+        let radius = 0;
+        for (const mesh of this.stage.getChildMeshes()) {
+            if (mesh === this.line || mesh === this.deskTop) continue;
+            mesh.computeWorldMatrix(true);
+            for (const corner of mesh.getBoundingInfo().boundingBox.vectorsWorld) {
+                const p = corner.subtract(origin);
+                const y = BABYLON.Vector3.Dot(p, up);
+                const wide = Math.abs(BABYLON.Vector3.Dot(p, right)) / (t * aspect);
+                const tall = y > 0 ? y / t : -y / (t * (1 - 2 * bottom));
+                radius = Math.max(radius, BABYLON.Vector3.Dot(p, back) + Math.max(wide, tall));
+            }
+        }
+        return radius;
     }
 
     /** How far the room is shifted when the nozzle is at p. */

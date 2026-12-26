@@ -753,6 +753,7 @@ class STLSlicer {
         for (const vertical of [false, true]) {
             const lo = (vertical ? bbox.minX : bbox.minY) + inset;
             const hi = (vertical ? bbox.maxX : bbox.maxY) - inset;
+            const pieces = [];
             for (let c = lo, row = 0; c <= hi + 0.01; c += spacing, row++) {
                 const own = this.insideIntervals(paths, c, vertical);
                 if (!own.length) continue;
@@ -763,19 +764,15 @@ class STLSlicer {
                     if (!covered.length) break;
                 }
                 exposed = this.intersectIntervals(this.subtractIntervals(exposed, covered), this.insetIntervals(own, wallGap));
-                for (const [a0, b0] of exposed) {
-                    if (b0 - a0 < minPiece) continue;
-                    if (first) { out.push('; Solid surface'); first = false; }
-                    const [s0, e0] = row % 2 === 0 ? [a0, b0] : [b0, a0];
-                    if (vertical) {
-                        out.push(`G0 X${c.toFixed(3)} Y${s0.toFixed(3)}`);
-                        out.push(`G1 X${c.toFixed(3)} Y${e0.toFixed(3)} E0 F1500`);
-                    } else {
-                        out.push(`G0 X${s0.toFixed(3)} Y${c.toFixed(3)}`);
-                        out.push(`G1 X${e0.toFixed(3)} Y${c.toFixed(3)} E0 F1500`);
-                    }
-                }
+                for (const [a, b] of exposed) if (b - a >= minPiece) pieces.push({ row, c, a, b });
             }
+            if (pieces.length && first) { out.push('; Solid surface'); first = false; }
+            this.sweepOrder(pieces).forEach(({ c, a, b }, k) => {
+                const [s0, e0] = k % 2 === 0 ? [a, b] : [b, a];
+                const at = v => vertical ? `X${c.toFixed(3)} Y${v.toFixed(3)}` : `X${v.toFixed(3)} Y${c.toFixed(3)}`;
+                out.push(`G0 ${at(s0)}`);
+                out.push(`G1 ${at(e0)} E0 F1500`);
+            });
         }
         const support = this._supportLines && this._supportLines[i];
         if (support && support.length) {
@@ -787,6 +784,27 @@ class STLSlicer {
             });
         }
         return out;
+    }
+
+    // Finish one patch before starting the next. Taken row by row, the two thin strips under a
+    // wide roof sent the nozzle across the whole part on every line, and most of the time went there.
+    sweepOrder(pieces) {
+        const rows = new Map();
+        for (const p of pieces) {
+            if (!rows.has(p.row)) rows.set(p.row, []);
+            rows.get(p.row).push(p);
+        }
+        const done = new Set(), order = [];
+        for (const start of pieces) {
+            let p = start;
+            while (p && !done.has(p)) {
+                done.add(p);
+                order.push(p);
+                const { a, b } = p;
+                p = (rows.get(p.row + 1) || []).find(q => !done.has(q) && q.a < b && q.b > a);
+            }
+        }
+        return order;
     }
 
     // Honeycomb and concentric infill as polylines, or null for the patterns made of

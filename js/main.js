@@ -746,8 +746,8 @@ async function loadSTLFromURLCore(url, opts = {}) {
         createGhostPreview(model);
         autoFitModel(model);
 
-        // Automatically drop to build plate
-        setTimeout(() => {
+        // Automatically drop to build plate. A saved project says where its models stand.
+        if (!opts.restoring) setTimeout(() => {
             const tempSelectedId = selectedModelId;
             selectedModelId = modelId;
             dropToBuildPlate();
@@ -765,10 +765,11 @@ async function loadSTLFromURLCore(url, opts = {}) {
         console.log(`Model loaded from URL: ${filename} (${triangleCount} triangles)`);
 
         // Mark as changed
-        markDirty();
+        if (!opts.restoring) markDirty();
 
         // Clear URL input
         document.getElementById('stl-url').value = '';
+        return model;
 
     } catch (error) {
         console.error('Error loading STL from URL:', error);
@@ -962,7 +963,7 @@ async function sliceSTL() {
         console.log(`Combined mesh Z range: ${minZ.toFixed(2)} to ${maxZ.toFixed(2)}`);
 
         if (minZ < -0.1) { // Allow tiny tolerance for floating point
-            showToast(`Model extends below build plate (${minZ.toFixed(2)}mm). Use "Drop to Build Plate" to fix.`, 'error', 4000);
+            showToast(`Model extends below build plate (${minZ.toFixed(2)}mm). Press "Drop to the plate" to fix it.`, 'error', 4000);
             updateSliceButton(false, 'Slice');
             return;
         }
@@ -1602,6 +1603,7 @@ function playSimulation() {
         // Quick print mode - skip animation and heat-up
         playBtn.disabled = true;
         playBtn.innerHTML = 'Quick printing...';
+        setGhosts(false, false);
 
         // Set temperatures instantly (no heat-up animation)
         simulator.currentHotendTemp = simulator.targetHotendTemp;
@@ -1638,7 +1640,7 @@ function playSimulation() {
  * Pause simulation
  */
 function pauseSimulation() {
-    simulator.pause();
+    simulator.stepAside();
     const playBtn = document.getElementById('play-btn');
     playBtn.disabled = false;
     playBtn.innerHTML = '▶ Print';
@@ -1673,18 +1675,7 @@ function resetSimulation() {
         percent: 0
     });
 
-    // Show ghost previews again and re-enable picking
-    loadedModels.forEach(model => {
-        if (model.previewMesh) {
-            model.previewMesh.setEnabled(true);
-            model.previewMesh.isPickable = true;
-        }
-    });
-
-    // Re-attach gizmos to selected model if any
-    if (selectedModelId && document.getElementById('show-gizmos').checked) {
-        attachGizmosToModel(selectedModelId);
-    }
+    showModels();
 }
 
 /**
@@ -1741,7 +1732,9 @@ function onPrintComplete() {
     if (!restoringPrint) markUnsavedChanges();
 
     // Show completion toast
-    showToast('Print simulation complete!', 'success', 3000);
+    if (!restoringPrint) showToast('Print simulation complete!', 'success', 3000);
+    const learnPlay = document.getElementById('learn-play-btn');
+    if (learnPlay) learnPlay.textContent = '\u25B6 Play';
 
     // Auto-save screenshot for preview (after a short delay for final render)
     setTimeout(() => {
@@ -1754,6 +1747,7 @@ function onPrintComplete() {
  */
 function onPrintRemoved() {
     isPrintComplete = false;
+    showModels();
     showToast('Print removed from bed', 'info', 2000);
 }
 
@@ -2337,6 +2331,9 @@ function createGhostPreview(model) {
     ghostMaterial.emissiveColor = new BABYLON.Color3(0.05, 0.1, 0.15); // Slight glow
     ghostMaterial.alpha = 0.6; // More opaque to see positioning better
     ghostMaterial.backFaceCulling = true;
+    // Its floor lies exactly on the plate, and the two showed through each other in torn patches
+    ghostMaterial.zOffset = -1;
+    ghostMaterial.zOffsetUnits = -4;
 
     customMesh.material = ghostMaterial;
     customMesh.renderingGroupId = 1;
@@ -2475,12 +2472,15 @@ function updateTransformInputs() {
     document.getElementById('model-pos-x').value = model.position.x.toFixed(1);
     document.getElementById('model-pos-y').value = model.position.y.toFixed(1);
     document.getElementById('model-pos-z').value = model.position.z.toFixed(1);
-    document.getElementById('model-rotation-x').value = model.rotation.x.toFixed(0);
-    document.getElementById('model-rotation-y').value = model.rotation.y.toFixed(0);
-    document.getElementById('model-rotation-z').value = model.rotation.z.toFixed(0);
+    for (const axis of ['x', 'y', 'z']) {
+        const turn = Math.round((model.rotation[TURN_AXIS[axis]] % 360 + 360) % 360) % 360;
+        document.getElementById(`model-rotation-${axis}`).value = turn;
+        document.getElementById(`rotation-${axis}-value`).textContent = turn;
+    }
     const scaleSlider = document.getElementById('model-scale');
-    scaleSlider.max = Math.max(300, Math.ceil(model.scale.x * 100 * 2 / 5) * 5);
-    scaleSlider.value = (model.scale.x * 100).toFixed(0);
+    const size = averageScale(model.scale) * 100;
+    scaleSlider.max = Math.max(300, Math.ceil(size * 2 / 5) * 5);
+    scaleSlider.value = size.toFixed(0);
     document.getElementById('transform-controls').style.opacity = '1';
     document.getElementById('transform-controls').style.pointerEvents = 'auto';
 
@@ -2488,10 +2488,7 @@ function updateTransformInputs() {
     document.getElementById('pos-x-value').textContent = model.position.x.toFixed(1);
     document.getElementById('pos-y-value').textContent = model.position.y.toFixed(1);
     document.getElementById('pos-z-value').textContent = model.position.z.toFixed(1);
-    document.getElementById('rotation-x-value').textContent = model.rotation.x.toFixed(0);
-    document.getElementById('rotation-y-value').textContent = model.rotation.y.toFixed(0);
-    document.getElementById('rotation-z-value').textContent = model.rotation.z.toFixed(0);
-    document.getElementById('scale-value').textContent = (model.scale.x * 100).toFixed(0);
+    document.getElementById('scale-value').textContent = size.toFixed(0);
 }
 
 /**
@@ -2520,6 +2517,14 @@ function updateModelPosition(axis, value) {
     document.getElementById(`pos-${axis}-value`).textContent = numValue.toFixed(1);
 }
 
+// The sliders count Z as up, the mesh counts Y. model.rotation is the mesh's, as projects save it.
+const TURN_AXIS = { x: 'x', y: 'z', z: 'y' };
+
+/** The size slider's number for a model stretched on one side: its average size. */
+function averageScale({ x, y, z }) {
+    return Math.cbrt(Math.abs(x * y * z)) || 1;
+}
+
 /**
  * Update model rotation for a specific axis (X, Y, or Z)
  */
@@ -2528,20 +2533,13 @@ function updateModelRotationAxis(axis, degrees) {
     if (!model) return;
 
     const numDegrees = parseFloat(degrees);
-    model.rotation[axis] = numDegrees;
-
-    // Update preview mesh - convert degrees to radians
-    // Note: Babylon uses Y-up, so we need to map axes appropriately
+    const own = TURN_AXIS[axis];
+    model.rotation[own] = numDegrees;
     if (model.previewMesh) {
-        if (axis === 'x') {
-            model.previewMesh.rotation.x = numDegrees * Math.PI / 180;
-        } else if (axis === 'y') {
-            // Y rotation in 3D printing (around vertical) maps to Babylon Z rotation
-            model.previewMesh.rotation.z = numDegrees * Math.PI / 180;
-        } else if (axis === 'z') {
-            // Z rotation in 3D printing maps to Babylon Y rotation
-            model.previewMesh.rotation.y = numDegrees * Math.PI / 180;
-        }
+        model.previewMesh.rotation[own] = numDegrees * Math.PI / 180;
+        settleModel(model);
+        document.getElementById('model-pos-z').value = model.position.z.toFixed(1);
+        document.getElementById('pos-z-value').textContent = model.position.z.toFixed(1);
     }
 
     // Update display
@@ -2564,14 +2562,16 @@ function updateModelScale(percent) {
     const model = loadedModels.find(m => m.id === selectedModelId);
     if (!model) return;
 
-    const scale = parseFloat(percent) / 100;
-    model.scale.x = scale;
-    model.scale.y = scale;
-    model.scale.z = scale;
+    // A stretched model keeps its shape
+    const k = parseFloat(percent) / 100 / averageScale(model.scale);
+    for (const axis of ['x', 'y', 'z']) model.scale[axis] *= k;
 
     // Update preview mesh
     if (model.previewMesh) {
-        model.previewMesh.scaling = new BABYLON.Vector3(scale, scale, scale);
+        model.previewMesh.scaling = new BABYLON.Vector3(model.scale.x, model.scale.y, model.scale.z);
+        settleModel(model);
+        document.getElementById('model-pos-z').value = model.position.z.toFixed(1);
+        document.getElementById('pos-z-value').textContent = model.position.z.toFixed(1);
     }
 
     // Update display
@@ -2611,97 +2611,76 @@ function initializeGizmos() {
     gizmoManager.scaleGizmoEnabled = false;
     gizmoManager.boundingBoxGizmoEnabled = false;
 
-    // Set gizmo thickness and scale (with safety checks)
-    if (gizmoManager.gizmos && gizmoManager.gizmos.positionGizmo) {
-        gizmoManager.gizmos.positionGizmo.scaleRatio = 1.5;
-    }
-    if (gizmoManager.gizmos && gizmoManager.gizmos.rotationGizmo) {
-        gizmoManager.gizmos.rotationGizmo.scaleRatio = 1.5;
-        // Enable all rotation axes (X, Y, Z) for full 3D orientation control
-        gizmoManager.gizmos.rotationGizmo.xGizmo.isEnabled = true;
-        gizmoManager.gizmos.rotationGizmo.yGizmo.isEnabled = true;
-        gizmoManager.gizmos.rotationGizmo.zGizmo.isEnabled = true;
-    }
-    if (gizmoManager.gizmos && gizmoManager.gizmos.scaleGizmo) {
-        gizmoManager.gizmos.scaleGizmo.scaleRatio = 1.5;
-    }
-
-    // Update model data when gizmo moves the mesh
-    gizmoManager.onAttachedToMeshObservable.add((mesh) => {
-        if (mesh && mesh.metadata && mesh.metadata.modelId) {
-            // Set up drag end observers to update model data
-            if (gizmoManager.gizmos.positionGizmo) {
-                gizmoManager.gizmos.positionGizmo.xGizmo.dragBehavior.onDragEndObservable.add(() => updateModelFromGizmo(mesh));
-                gizmoManager.gizmos.positionGizmo.yGizmo.dragBehavior.onDragEndObservable.add(() => updateModelFromGizmo(mesh));
-                gizmoManager.gizmos.positionGizmo.zGizmo.dragBehavior.onDragEndObservable.add(() => updateModelFromGizmo(mesh));
-            }
-            if (gizmoManager.gizmos.rotationGizmo) {
-                gizmoManager.gizmos.rotationGizmo.xGizmo.dragBehavior.onDragEndObservable.add(() => updateModelFromGizmo(mesh));
-                gizmoManager.gizmos.rotationGizmo.yGizmo.dragBehavior.onDragEndObservable.add(() => updateModelFromGizmo(mesh));
-                gizmoManager.gizmos.rotationGizmo.zGizmo.dragBehavior.onDragEndObservable.add(() => updateModelFromGizmo(mesh));
-            }
-            if (gizmoManager.gizmos.scaleGizmo) {
-                gizmoManager.gizmos.scaleGizmo.uniformScaleGizmo.dragBehavior.onDragEndObservable.add(() => updateModelFromGizmo(mesh));
-            }
-        }
-    });
+    hookGizmos();
 
     console.log('Gizmo manager initialized');
 }
 
-/**
- * Update model data from gizmo transformations
- */
-function updateModelFromGizmo(mesh) {
-    if (!mesh || !mesh.metadata || !mesh.metadata.modelId) return;
+// The manager makes each set of handles the first time it is switched on. This hung off attaching
+// before, once per attach, and missed the colored Scale handles, so a stretch was never recorded.
+const hookedGizmos = new WeakSet();
+function hookGizmos() {
+    const { positionGizmo, rotationGizmo, scaleGizmo } = gizmoManager.gizmos;
+    // Rings that follow the plate: ones that tilt with the model stop working once it is stretched.
+    if (rotationGizmo) rotationGizmo.updateGizmoRotationToMatchAttachedMesh = false;
+    for (const gizmo of [positionGizmo, rotationGizmo, scaleGizmo]) {
+        if (!gizmo || hookedGizmos.has(gizmo)) continue;
+        hookedGizmos.add(gizmo);
+        gizmo.scaleRatio = 1.5;
+        gizmo.onDragEndObservable.add(() => updateModelFromGizmo(gizmoManager.attachedMesh, gizmo !== positionGizmo));
+    }
+}
 
-    const model = loadedModels.find(m => m.id === mesh.metadata.modelId);
+/** Height of the lowest corner. The bounding box of a turned model reaches below the model itself. */
+function lowestPoint(mesh) {
+    const m = mesh.computeWorldMatrix(true).m;
+    const p = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+    let low = Infinity;
+    for (let i = 0; i < p.length; i += 3) low = Math.min(low, p[i] * m[1] + p[i + 1] * m[5] + p[i + 2] * m[9] + m[13]);
+    return low;
+}
+
+/** Rest the model on the plate where it stands. Height is the mesh's y and the model's z. */
+function settleModel(model) {
+    const mesh = model.previewMesh;
+    if (!mesh) return;
+    mesh.position.y -= lowestPoint(mesh);
+    mesh.computeWorldMatrix(true);
+    model.position.z = mesh.position.y;
+}
+
+/** Put a saved model back as it was: positions are plate axes, turns and sizes the mesh's own. */
+function restoreTransform(model, { position, rotation, scale }) {
+    model.position = { ...position };
+    model.rotation = { ...rotation };
+    model.scale = { ...scale };
+    const mesh = model.previewMesh;
+    if (!mesh) return;
+    const rad = BABYLON.Tools.ToRadians;
+    mesh.position = new BABYLON.Vector3(position.x, position.z, position.y);
+    mesh.rotation = new BABYLON.Vector3(rad(rotation.x), rad(rotation.y), rad(rotation.z));
+    mesh.scaling = new BABYLON.Vector3(scale.x, scale.y, scale.z);
+    if (lowestPoint(mesh) < -0.1) settleModel(model);
+    showModels();
+}
+
+/** Copy the mesh back to the model after a drag. */
+function updateModelFromGizmo(mesh, settle) {
+    const model = mesh && mesh.metadata && loadedModels.find(m => m.id === mesh.metadata.modelId);
     if (!model) return;
 
-    // Store previous rotation to detect if it changed
-    const prevRotX = model.rotation.x;
-    const prevRotY = model.rotation.y;
-    const prevRotZ = model.rotation.z;
-
-    // Update model data from mesh transformations
-    // IMPORTANT: For 3D printing, Z is up/down (height), but in Babylon the mesh uses Y as up
-    // So we swap Y and Z when storing to model data
-    model.position.x = mesh.position.x;
-    model.position.y = mesh.position.z;  // Mesh Z becomes model Y (depth on build plate)
-    model.position.z = mesh.position.y;  // Mesh Y becomes model Z (height above build plate)
-
-    // Convert rotation from radians to degrees for all axes
-    model.rotation.x = (mesh.rotation.x * 180 / Math.PI) % 360;
-    model.rotation.y = (mesh.rotation.y * 180 / Math.PI) % 360;
-    model.rotation.z = (mesh.rotation.z * 180 / Math.PI) % 360;
-
-    model.scale.x = mesh.scaling.x;
-    model.scale.y = mesh.scaling.y;
-    model.scale.z = mesh.scaling.z;
-
-    // If rotation changed, recalculate Z position to keep model on build plate
-    const rotationChanged =
-        Math.abs(model.rotation.x - prevRotX) > 0.1 ||
-        Math.abs(model.rotation.y - prevRotY) > 0.1 ||
-        Math.abs(model.rotation.z - prevRotZ) > 0.1;
-
-    if (rotationChanged) {
-        // Recalculate Z position so bottom stays on build plate
-        const originalX = mesh.position.x;
-        const originalY = mesh.position.y;
-
-        mesh.position = new BABYLON.Vector3(0, 0, 0);
-        mesh.computeWorldMatrix(true);
-        mesh.refreshBoundingInfo();
-        const boundingInfo = mesh.getBoundingInfo();
-        const minZ = boundingInfo.boundingBox.minimumWorld.z;
-
-        mesh.position = new BABYLON.Vector3(originalX, originalY, -minZ);
-        model.position.z = -minZ;
+    if (mesh.rotationQuaternion) {
+        mesh.rotation = mesh.rotationQuaternion.toEulerAngles(); // the sliders write to rotation
+        mesh.rotationQuaternion = null;
     }
+    const deg = BABYLON.Tools.ToDegrees;
+    model.rotation = { x: deg(mesh.rotation.x), y: deg(mesh.rotation.y), z: deg(mesh.rotation.z) };
+    model.scale = { x: mesh.scaling.x, y: mesh.scaling.y, z: mesh.scaling.z };
+    model.position = { x: mesh.position.x, y: mesh.position.z, z: mesh.position.y };
+    if (settle) settleModel(model);
 
-    // Update UI inputs
     updateTransformInputs();
+    markDirty();
 }
 
 /**
@@ -2711,7 +2690,8 @@ function attachGizmosToModel(modelId) {
     if (!gizmoManager) return;
 
     const model = loadedModels.find(m => m.id === modelId);
-    if (!model || !model.previewMesh) {
+    // A model hidden behind its print would leave the handles floating
+    if (!model || !model.previewMesh || !model.previewMesh.isEnabled()) {
         gizmoManager.attachToMesh(null);
         return;
     }
@@ -2828,13 +2808,14 @@ function setEstimate(next) {
     // Slicing twice with nothing changed keeps the older one to compare with.
     if (estimate && next && estimateText(estimate) !== estimateText(next)) lastEstimate = estimate;
     if (!next) lastEstimate = null;
-    estimate = next;
+    estimate = next && { ...next, learning: learningMode };
     showEstimate();
 }
 
 function showEstimate() {
-    document.getElementById('print-estimate').hidden = !estimate;
-    if (!estimate) return;
+    const mine = !!estimate && estimate.learning === learningMode;
+    document.getElementById('print-estimate').hidden = !mine;
+    if (!mine) return;
     document.getElementById('estimate-now').textContent = estimateText(estimate);
     const before = document.getElementById('estimate-before');
     before.hidden = !lastEstimate;
@@ -2893,6 +2874,7 @@ function changeGizmoType(type) {
             gizmoManager.scaleGizmoEnabled = true;
             break;
     }
+    hookGizmos();
 
     // Re-attach to current model if one is selected
     if (selectedModelId && document.getElementById('show-gizmos').checked) {
@@ -2910,66 +2892,23 @@ function dropToBuildPlate() {
         return;
     }
 
-    console.log('Drop to build plate - set height (mesh Y) so bottom touches build plate');
-
-    // Store current horizontal position
-    const currentMeshX = model.previewMesh.position.x;
-    const currentMeshZ = model.previewMesh.position.z;
-
-    // Force compute world matrix first
-    model.previewMesh.computeWorldMatrix(true);
-
-    // Get the WORLD bounding box (after all transformations)
-    model.previewMesh.refreshBoundingInfo();
-    const worldBBox = model.previewMesh.getBoundingInfo().boundingBox;
-
-    // Find the lowest point in world Y (which is height)
-    const worldMinY = worldBBox.minimumWorld.y;
-    const worldMaxY = worldBBox.maximumWorld.y;
-
-    console.log(`  World bbox Y: min=${worldMinY.toFixed(2)}, max=${worldMaxY.toFixed(2)}`);
-    console.log(`  Current mesh position Y: ${model.previewMesh.position.y.toFixed(2)}`);
-
     // Detach gizmos before moving
     if (gizmoManager) {
         gizmoManager.attachToMesh(null);
     }
 
-    // Calculate how much to move up so the bottom touches Y=0
-    // If worldMinY is currently at -5, we need to add 5 to position.y
-    // If worldMinY is currently at 10, we need to subtract 10 from position.y
-    const offsetNeeded = -worldMinY;
-    const newMeshY = model.previewMesh.position.y + offsetNeeded;
-
-    console.log(`  Offset needed: ${offsetNeeded.toFixed(2)}`);
-    console.log(`  New mesh Y will be: ${newMeshY.toFixed(2)}`);
-
-    model.previewMesh.position.x = currentMeshX;     // Keep same (left/right)
-    model.previewMesh.position.y = newMeshY;         // Drop to build plate (height)
-    model.previewMesh.position.z = currentMeshZ;     // Keep same (forward/back)
-
-    // Update model data (remember the Y/Z swap!)
-    model.position.x = currentMeshX;                  // Mesh X -> Model X
-    model.position.y = currentMeshZ;                  // Mesh Z -> Model Y
-    model.position.z = newMeshY;                      // Mesh Y -> Model Z (height)
-
-    console.log(`  AFTER drop  - mesh position X:${model.previewMesh.position.x.toFixed(2)}, Y:${model.previewMesh.position.y.toFixed(2)}, Z:${model.previewMesh.position.z.toFixed(2)}`);
-    console.log(`  Model dropped! World min Y was ${worldMinY.toFixed(2)}, moved to mesh Y = ${newMeshY.toFixed(2)}`);
-
-    // Force update
-    model.previewMesh.computeWorldMatrix(true);
+    settleModel(model);
 
     // Reattach gizmos
     if (document.getElementById('show-gizmos').checked) {
         setTimeout(() => {
-            if (gizmoManager) gizmoManager.attachToMesh(model.previewMesh);
+            attachGizmosToModel(model.id);
         }, 10);
     }
 
     // Update UI
     updateTransformInputs();
 
-    console.log(`Model dropped to build plate!`);
 }
 
 // ============================================================================
@@ -3177,59 +3116,14 @@ function loadProjectData(data) {
                 if (modelData.url) {
                     // Model was loaded from URL - reload it
                     console.log(`Reloading model from URL: ${modelData.url}`);
-                    loadSTLFromURLCore(modelData.url).then(() => {
-                        // After loading, apply saved transform
-                        const loadedModel = loadedModels[loadedModels.length - 1];
-                        if (loadedModel) {
-                            loadedModel.position = modelData.position;
-                            loadedModel.rotation = modelData.rotation;
-                            loadedModel.scale = modelData.scale;
-                            
-                            // Apply to preview mesh
-                            if (loadedModel.previewMesh) {
-                                loadedModel.previewMesh.position = new BABYLON.Vector3(
-                                    modelData.position.x,
-                                    modelData.position.y,
-                                    modelData.position.z
-                                );
-                                loadedModel.previewMesh.rotation = new BABYLON.Vector3(
-                                    BABYLON.Tools.ToRadians(modelData.rotation.x),
-                                    BABYLON.Tools.ToRadians(modelData.rotation.y),
-                                    BABYLON.Tools.ToRadians(modelData.rotation.z)
-                                );
-                                loadedModel.previewMesh.scaling = new BABYLON.Vector3(
-                                    modelData.scale.x,
-                                    modelData.scale.y,
-                                    modelData.scale.z
-                                );
-                            }
-                        }
+                    loadSTLFromURLCore(modelData.url, { restoring: true }).then((restored) => {
+                        if (restored) restoreTransform(restored, modelData);
                     });
                 } else if (modelData.stlData) {
                     // Model was uploaded from file - restore from embedded STL geometry
                     console.log(`Restoring uploaded model "${modelData.name}" from saved STL data...`);
                     loadSTLFromTextCore(modelData.stlData, modelData.name).then((restored) => {
-                        if (!restored) return;
-                        restored.position = modelData.position;
-                        restored.rotation = modelData.rotation;
-                        restored.scale = modelData.scale;
-                        if (restored.previewMesh) {
-                            restored.previewMesh.position = new BABYLON.Vector3(
-                                modelData.position.x,
-                                modelData.position.y,
-                                modelData.position.z
-                            );
-                            restored.previewMesh.rotation = new BABYLON.Vector3(
-                                BABYLON.Tools.ToRadians(modelData.rotation.x),
-                                BABYLON.Tools.ToRadians(modelData.rotation.y),
-                                BABYLON.Tools.ToRadians(modelData.rotation.z)
-                            );
-                            restored.previewMesh.scaling = new BABYLON.Vector3(
-                                modelData.scale.x,
-                                modelData.scale.y,
-                                modelData.scale.z
-                            );
-                        }
+                        if (restored) restoreTransform(restored, modelData);
                     });
                 } else {
                     console.warn(`Model "${modelData.name}" has no URL or saved geometry, cannot restore.`);
@@ -3267,7 +3161,9 @@ function loadProjectData(data) {
                 // Skip finalQualityRender (3D tubes) — line mesh is sufficient for restore
                 showToast('Restoring print...', 'info', 1500);
                 simulator.quickPrint(() => {
-                    restoringPrint = false;
+                    // onPrintComplete runs right after this and would count the project as changed
+                    setTimeout(() => { restoringPrint = false; }, 0);
+                    showModels();
                     showToast('Print restored!', 'success', 2000);
                     console.log('Print restoration complete!');
                 }, true);
@@ -3303,6 +3199,14 @@ function setGhosts(visible, pickable) {
         model.previewMesh.setEnabled(visible);
         model.previewMesh.isPickable = !!pickable;
     });
+    if (gizmoManager && !visible) gizmoManager.attachToMesh(null);
+}
+
+/** The models stand on the plate in Standard, unless a print is there in their place. */
+function showModels() {
+    const show = !learningMode && !restoringPrint && simulator.layersPrinted() === 0;
+    setGhosts(show, show);
+    if (show && selectedModelId) attachGizmosToModel(selectedModelId);
 }
 let restoringPrint = false;
 
@@ -3332,7 +3236,8 @@ function setMode(isLearning) {
         if (simulator) applySpeed((document.getElementById('learn-speed') || {}).value || 5);
     }
     // the Standard house's outline stayed drawn over Learning prints
-    setGhosts(!isLearning, !isLearning);
+    showModels();
+    showEstimate();
     showStarterHint(starterOnPlate);
 
     // Update G-code annotations display
@@ -3376,7 +3281,11 @@ function updateHUD(data) {
 
     // Determine status: Extruding, Retracting, Moving, or Idle
     let status = 'Idle';
-    if (data.extruding) {
+    if (data.percent >= 100) {
+        status = 'Finished';
+    } else if (simulator.isPlaying && simulator.speed > 10) {
+        status = 'Printing'; // the words below would change too fast to read
+    } else if (data.extruding) {
         status = 'Extruding';
     } else if (data.retracting) {
         status = 'Retracting';
@@ -3454,7 +3363,7 @@ function playLearningMode() {
 
     // Toggle play/pause
     if (simulator.isPlaying) {
-        simulator.pause();
+        simulator.stepAside();
         playBtn.textContent = '▶ Play';
     } else {
         playBtn.textContent = '\u275A\u275A Pause';
