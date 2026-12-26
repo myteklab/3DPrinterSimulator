@@ -8,6 +8,7 @@ An interactive 3D printer simulator built with Babylon.js. Learn how FDM 3D prin
 
 - **Learning Mode** - Generate cubes, cylinders, and pyramids with one click, then step through each layer to understand how 3D printing works
 - **Standard Mode** - Load STL files from your computer or URL, position/rotate/scale models on the build plate, and slice with full control over settings
+- **Four kinds of printer** - Open frame, enclosed, delta and one arm, each moving the way the real machine does
 - **Real-time G-code visualization** - Watch the print head move and extrude filament in 3D
 - **Slicer settings** - Adjust layer height, infill pattern/density, quality presets, and filament type
 - **Interactive 3D gizmos** - Drag to move, rotate, and scale models directly in the viewport
@@ -26,6 +27,7 @@ An interactive 3D printer simulator built with Babylon.js. Learn how FDM 3D prin
 js/
   main.js              - Application controller
   PrinterSimulator.js  - Babylon.js 3D renderer
+  PrinterModels.js     - The printers themselves, and how each one moves
   STLSlicer.js         - STL file parser and slicer
   GCodeGenerator.js    - G-code generation from sliced data
   GCodeParser.js       - G-code parsing and interpretation

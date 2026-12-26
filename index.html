@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>3D Printer Simulator</title>
-    <link rel="stylesheet" href="css/style.css?v=19">
+    <link rel="stylesheet" href="css/style.css?v=21">
     <script src="https://cdn.jsdelivr.net/npm/babylonjs@9.37.0/babylon.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/babylonjs-materials@9.37.0/babylonjs.materials.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@9.37.0/babylonjs.serializers.min.js"></script>
@@ -25,6 +25,23 @@
                 <div class="mode-toggle-container">
                     <button id="learning-mode-btn" class="mode-btn" onclick="setMode(true)">Learning</button>
                     <button id="standard-mode-btn" class="mode-btn active" onclick="setMode(false)">Standard</button>
+                </div>
+
+                <div class="control-group">
+                    <h3 class="section-header" onclick="toggleSection('printer-section')">
+                        <span class="section-title">Printer</span>
+                        <span class="help-icon" onclick="event.stopPropagation(); showHelp('printers')">?</span>
+                        <span class="chevron">&#x25BC;</span>
+                    </h3>
+                    <div id="printer-section" class="collapsible-content show">
+                        <div id="printer-styles" role="group" aria-label="Kind of printer">
+                            <button type="button" data-printer="frame"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 27V5h18v22M3 27h26M7 14h18M14 14v4h4v-4"/><path d="M9 23h14"/></svg>Open frame</button>
+                            <button type="button" data-printer="cube"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="5" y="4" width="22" height="24" rx="2"/><path d="M5 9h22M14 9v4h4V9M9 20h14"/></svg>Enclosed</button>
+                            <button type="button" data-printer="delta"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 28V4M26 28V4M6 4h20M4 28h24M6 9l8 9M26 9l-8 9M13 18h6l-3 3zM10 25h12"/></svg>Delta</button>
+                            <button type="button" data-printer="arm"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M24 27V4M4 27h24M7 12h17M10 12v5h4v-5M7 23h13"/></svg>One arm</button>
+                        </div>
+                        <div class="hint" id="printer-about"></div>
+                    </div>
                 </div>
 
                 <!-- ========== LEARNING MODE ========== -->
@@ -251,6 +268,7 @@
                         </div>
 
                         <label class="checkbox-label"><input type="checkbox" id="rainbow-mode"> Rainbow layers</label>
+                        <label class="checkbox-label"><input type="checkbox" id="show-printer" checked> Show the printer</label>
                         <label class="checkbox-label"><input type="checkbox" id="show-printhead" checked> Show the print head</label>
                         <label class="checkbox-label"><input type="checkbox" id="show-bed" checked> Show the build plate</label>
                         <label class="checkbox-label"><input type="checkbox" id="use-cylinders"> Round plastic lines <span class="unit">(slower)</span></label>
@@ -288,6 +306,11 @@
         <div id="viewport-container">
             <canvas id="renderCanvas"></canvas>
             <div id="starter-hint" class="starter-hint" hidden>This little house is a 3D model. Press <strong>Slice</strong> to cut it into layers, then <strong>Print</strong>. Or try <strong>Learning</strong> (top left) to print a cube one layer at a time. <button type="button" onclick="this.parentNode.hidden = true" aria-label="Close">&times;</button></div>
+
+            <div id="view-switch" class="segmented" role="group" aria-label="Camera">
+                <button type="button" data-view="printer">Whole printer</button>
+                <button type="button" data-view="close">Close up</button>
+            </div>
 
             <!-- Floating HUD (upper-right) -->
             <div id="printer-hud">
@@ -500,11 +523,12 @@
         </div>
     </div>
 
-    <script src="js/GCodeParser.js?v=19"></script>
-    <script src="js/GCodeGenerator.js?v=19"></script>
-    <script src="js/STLSlicer.js?v=19"></script>
-    <script src="js/PrinterSimulator.js?v=19"></script>
-    <script src="js/main.js?v=20"></script>
+    <script src="js/GCodeParser.js?v=21"></script>
+    <script src="js/GCodeGenerator.js?v=21"></script>
+    <script src="js/STLSlicer.js?v=21"></script>
+    <script src="js/PrinterModels.js?v=21"></script>
+    <script src="js/PrinterSimulator.js?v=21"></script>
+    <script src="js/main.js?v=21"></script>
 
     <script>
     // Help content database
@@ -512,6 +536,10 @@
         '3d-printing': {
             title: 'What is 3D printing?',
             content: '<div class="help-section"><h3>How it works</h3><p>A 3D printer melts a thin string of plastic called <strong>filament</strong> and draws one flat layer at a time, each on top of the last.</p><ol><li>A <strong>3D model</strong> (an STL file) describes the outside of the object.</li><li>A <strong>slicer</strong> cuts it into thin layers and writes <strong>G-code</strong>: every move the nozzle will make.</li><li>The printer follows the G-code, line by line.</li></ol><p>This app does all three: press <strong>Slice</strong>, then <strong>Print</strong>.</p></div><div class="help-section"><h3>Moving the camera</h3><ul><li><strong>Drag:</strong> turn the view</li><li><strong>Scroll, or two fingers on a trackpad:</strong> zoom</li><li><strong>Right-drag, or Control-click and drag:</strong> slide the view sideways</li></ul></div>'
+        },
+        'printers': {
+            title: 'Kinds of printer',
+            content: '<div class="help-section"><p>All four melt the same plastic and follow the same G-code. What differs is <strong>which part moves</strong>.</p><ul><li><strong>Open frame</strong>: the plate slides front to back, the head slides left and right, and the bar it rides on climbs. Simple and common in classrooms. A tall print rides back and forth with the plate, so it can wobble.</li><li><strong>Enclosed</strong>: the head does all the sideways moving and the plate only goes down. The print hardly shakes, so it can go faster. The box holds warm air in, which helps ABS stay flat.</li><li><strong>Delta</strong>: the plate stays still. Three pairs of arms slide on tall posts, and together they put the head anywhere. The head is light and quick, and there is lots of room upward.</li><li><strong>One arm</strong>: like the open frame, with one post instead of two. Small and cheap. An arm held at one end can bend a little, so big ones are rare.</li></ul><p>Changing the printer here changes how it looks and moves. Your print comes out the same.</p></div><div class="help-section"><h3>The two views</h3><p><strong>Whole printer</strong> shows the machine. <strong>Close up</strong> shows the print. Slice moves in close for you.</p></div>'
         },
         'shapes': {
             title: 'Shape generator',
@@ -543,7 +571,7 @@
         },
         'appearance': {
             title: 'Look',
-            content: '<div class="help-section"><p><strong>Overhangs</strong> are parts of a print with nothing under them, like the bottom half of a ball. After Slice they are colored; the <strong>Overhangs</strong> box in the slicer bar turns that off. A real printer lays that plastic onto air, so it sags or falls: real slicers add thin <strong>supports</strong> under them, or you change the model so it has a flat bottom.</p><p>Filament color, rainbow layers, showing or hiding the print head and the build plate, and the lighting. <strong>Round plastic lines</strong> draws each line as a tube, which looks more real and is slower.</p></div>'
+            content: '<div class="help-section"><p><strong>Overhangs</strong> are parts of a print with nothing under them, like the bottom half of a ball. After Slice they are colored; the <strong>Overhangs</strong> box in the slicer bar turns that off. A real printer lays that plastic onto air, so it sags or falls: real slicers add thin <strong>supports</strong> under them, or you change the model so it has a flat bottom.</p><p>Filament color, rainbow layers, showing or hiding the printer, the print head and the build plate, and the lighting. <strong>Round plastic lines</strong> draws each line as a tube, which looks more real and is slower.</p></div>'
         },
         'printer-status': {
             title: 'Printer status',

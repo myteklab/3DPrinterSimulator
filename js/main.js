@@ -237,6 +237,10 @@ function setupEventListeners() {
     document.getElementById('show-printhead').addEventListener('change', (e) => {
         simulator.togglePrintHead(e.target.checked);
     });
+    document.getElementById('show-printer').addEventListener('change', (e) => {
+        simulator.togglePrinterBody(e.target.checked);
+    });
+    initPrinterPicker();
     document.getElementById('show-overhangs').addEventListener('change', (e) => simulator.setOverhangsVisible(e.target.checked));
     document.getElementById('dock-supports').addEventListener('change', () => markDirty());
     document.getElementById('show-bed').addEventListener('change', (e) => {
@@ -1588,11 +1592,6 @@ function playSimulation() {
         playBtn.disabled = true;
         playBtn.innerHTML = 'Quick printing...';
 
-        // Show print head briefly
-        if (simulator.printHead) {
-            simulator.printHead.setEnabled(true);
-        }
-
         // Set temperatures instantly (no heat-up animation)
         simulator.currentHotendTemp = simulator.targetHotendTemp;
         simulator.currentBedTemp = simulator.targetBedTemp;
@@ -2745,6 +2744,40 @@ function setGizmoMode(mode) {
     document.querySelectorAll('#gizmo-mode button').forEach(b => b.classList.toggle('active', b.dataset.gizmo === mode));
 }
 
+let printerStyle = DEFAULT_PRINTER;
+
+function initPrinterPicker() {
+    document.querySelectorAll('#printer-styles button').forEach(b => b.addEventListener('click', () => {
+        if (b.dataset.printer === printerStyle) return;
+        setPrinter(b.dataset.printer);
+        markDirty();
+    }));
+    document.querySelectorAll('#view-switch button').forEach(b => b.addEventListener('click', () => simulator.setView(b.dataset.view)));
+    simulator.onViewChange = markView;
+    markPrinter();
+    markView(simulator.viewMode);
+}
+
+function setPrinter(id) {
+    if (!Object.hasOwn(PRINTER_STYLES, id)) id = DEFAULT_PRINTER;
+    if (id !== printerStyle) simulator.setPrinterStyle(id);
+    printerStyle = id;
+    markPrinter();
+}
+
+function markPrinter() {
+    document.querySelectorAll('#printer-styles button').forEach(b => {
+        const on = b.dataset.printer === printerStyle;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on);
+    });
+    document.getElementById('printer-about').textContent = PRINTER_STYLES[printerStyle].about;
+}
+
+function markView(mode) {
+    document.querySelectorAll('#view-switch button').forEach(b => b.classList.toggle('active', b.dataset.view === mode));
+}
+
 // A swatch sets the color input beside it and fires its input event, so the
 // handlers and the save code see one color source, as before.
 function initSwatches() {
@@ -2913,6 +2946,7 @@ function serializeProjectData() {
             topBottomLayers: parseInt(getElementValue('dock-shell-layers', 'learn-shell-layers', '3')),
             filamentType: getElementValue('dock-filament-type', 'filament-type', 'pla'),
             supports: getElementValue('dock-supports', 'dock-supports', 'none'),
+            printer: printerStyle,
             filamentColor: getElementValue('filament-color', 'learn-filament-color', '#FF6600'),
             lineThickness: 1.0, // Fixed value - not exposed in simple UI
             qualityPreset: getElementValue('dock-quality-preset', 'quality-preset', 'normal'),
@@ -3017,6 +3051,7 @@ function loadProjectData(data) {
         setElementText('dock-line-thickness-value', settings.nozzleDiameter);
     }
     setElementValue('dock-supports', settings.supports || 'none');
+    setPrinter(settings.printer);
     if (settings.infillPattern) {
         setElementValue('dock-infill-pattern', settings.infillPattern);
         setElementValue('infill-pattern', settings.infillPattern);

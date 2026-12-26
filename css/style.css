@@ -1944,3 +1944,41 @@ details.link-loader[open] > summary { margin-bottom: 6px; }
 #controls-panel::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 3px; }
 #controls-panel::-webkit-scrollbar-track { background: transparent; }
 #controls-panel .checkbox-label .unit { margin-left: 4px; }
+
+#printer-styles {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 5px;
+}
+#printer-styles button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 6px 0;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--field);
+    color: var(--text-2);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+}
+#printer-styles svg {
+    width: 28px;
+    height: 28px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linejoin: round;
+}
+#printer-styles button:hover { color: #fff; }
+#printer-styles button.active { border-color: var(--accent); background: rgba(77, 141, 255, 0.16); color: #fff; }
+
+#view-switch {
+    position: absolute;
+    left: 14px;
+    bottom: 14px;
+    z-index: 90;
+}
+#view-switch button { padding: 6px 12px; }

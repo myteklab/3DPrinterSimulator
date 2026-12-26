@@ -11,7 +11,6 @@ class PrinterSimulator {
         this.scene = null;
         this.camera = null;
         this.printHead = null;
-        this.buildPlate = null;
         this.printedGeometry = [];
         this.pathLines = [];
         this.commands = [];
@@ -43,9 +42,15 @@ class PrinterSimulator {
         this._printedZ = null;    // highest layer printed so far; null shows every overhang
         this.frameAccumulator = 0; // For handling fractional speeds
         this.lastFrameTime = 0;
-        this.printHeadPosition = new BABYLON.Vector3(0, 20, 0); // Current smooth position
-        this.printHeadTargetPosition = new BABYLON.Vector3(0, 20, 0); // Target position
-        this.printHeadLerpSpeed = 10; // Interpolation speed
+        this.body = null;         // the printer drawn around the plate, see PrinterModels.js
+        this.headVisible = true;
+        this.bodyVisible = true;
+        this.bedVisible = true;
+        this.parked = true;       // head up and out of the way, no print under way
+        this.presenting = false;  // parked after a finished print, with the plate slid forward
+        this.printBox = null;     // {center, size, top} of the loaded print, in scene axes
+        this.viewMode = 'printer';
+        this._viewMove = null;
 
         // Smooth interpolation for realistic slow-speed printing
         this.commandProgress = 0; // 0 to 1, progress through current command
@@ -98,7 +103,8 @@ class PrinterSimulator {
         // A share of the distance per event is smooth on both a trackpad and a mouse wheel.
         this.camera.wheelDeltaPercentage = 0.01;
         this.camera.lowerRadiusLimit = 20;
-        this.camera.upperRadiusLimit = 500;
+        this.camera.upperRadiusLimit = 1600;
+        this.camera.minZ = 2;
 
         // Enable right-click panning
         this.camera.panningSensibility = 50; // Lower = faster panning
@@ -125,20 +131,33 @@ class PrinterSimulator {
             detailLevel: 0.5  // Higher = more layer detail visible (emissive = 1 - detailLevel)
         };
 
-        // Build Plate
-        this.createBuildPlate(200, 200);
+        // Metal needs a light with a direction to look like metal. It reaches only the printer:
+        // the Look presets are tuned for how layers shade under the main light alone.
+        this.printerLight = new BABYLON.DirectionalLight("printerLight", new BABYLON.Vector3(0.35, -0.75, 0.55), this.scene);
+        this.printerLight.intensity = 0.7;
 
-        // Print Head
-        this.createPrintHead();
+        // The print is drawn in groups 1 and 2 and used to cover the machine wherever they
+        // overlapped. Keeping the depth lets a post in front of the print hide it.
+        this.scene.setRenderingAutoClearDepthStencil(1, false);
+        this.scene.setRenderingAutoClearDepthStencil(2, false);
 
-        // Grid helper
+        this.setPrinterStyle(DEFAULT_PRINTER);
+        this.scene.onBeforeRenderObservable.add(() => this.updatePrinter());
+        // A drag or a scroll takes the camera back from a view change still under way.
+        const letGo = () => { this._viewMove = null; };
+        this.canvas.addEventListener('pointerdown', letGo);
+        this.canvas.addEventListener('wheel', letGo, { passive: true });
+
+        // Stands in for the plate when it is hidden
         const grid = BABYLON.MeshBuilder.CreateGround("grid", {
             width: 220,
             height: 220,
             subdivisions: 22
         }, this.scene);
         grid.position.y = -0.1;
-        grid.isPickable = false; // Don't allow selecting grid
+        grid.isPickable = false;
+        grid.setEnabled(false);
+        this.grid = grid;
         const gridMaterial = new BABYLON.GridMaterial("gridMaterial", this.scene);
         gridMaterial.majorUnitFrequency = 10;
         gridMaterial.minorUnitVisibility = 0.3;
@@ -151,258 +170,167 @@ class PrinterSimulator {
     }
 
     /**
-     * Create build plate mesh
+     * Swap the machine around the plate. The print, the models and a running job stay as they are.
      */
-    createBuildPlate(width, depth) {
-        this.buildPlate = BABYLON.MeshBuilder.CreateBox("buildPlate", {
-            width: width,
-            height: 2,
-            depth: depth
-        }, this.scene);
-        this.buildPlate.position.y = -1;
-        this.buildPlate.isPickable = false; // Don't allow selecting build plate
+    setPrinterStyle(id) {
+        const old = this.body;
+        const body = new PrinterBody(this.scene, id, this.filamentColor);
+        if (old) {
+            body.pos.copyFrom(old.pos);
+            body.target.copyFrom(old.target);
+            body.rate = old.rate;
+        }
+        this.camera.parent = body.room;
+        if (old) old.dispose();
+        this.body = body;
+        this.printHead = body.head;
+        this.printHeadMaterial = body.materials.hot;
+        this.isRetracted = false;
+        this.printerLight.includedOnlyMeshes = body.meshes.slice();
+        this.applyVisibility();
+        if (this.parked) {
+            this.parkHead(this.presenting);
+            body.pos.copyFrom(body.target);
+        }
+        body.place();
+        if (old) this.setView('printer');
+        else this.jumpToView(this.viewFor('printer'));
+    }
 
-        const material = new BABYLON.StandardMaterial("buildPlateMaterial", this.scene);
-        material.diffuseColor = new BABYLON.Color3(0.3, 0.3, 0.35);
-        material.specularColor = new BABYLON.Color3(0.1, 0.1, 0.1);
-        this.buildPlate.material = material;
+    applyVisibility() {
+        this.body.stage.setEnabled(this.bodyVisible);
+        this.body.head.setEnabled(this.headVisible);
+        this.body.bed.setEnabled(this.bedVisible);
+        if (this.grid) this.grid.setEnabled(!this.bedVisible);
+    }
+
+    /** Send the nozzle to a point in scene axes. */
+    moveHead(x, y, z, rate) {
+        this.body.aim(x, y, z, rate);
+        this.presenting = false;
+        if (this.parked) {
+            this.parked = false;
+            this.followPrint();
+        }
+    }
+
+    startOfPrint() {
+        const first = this.commands.find(cmd => cmd.extruding) || this.commands[0];
+        return first ? first.from : null;
+    }
+
+    /** Top of whatever stands on the plate: a finished print, or the models waiting for one. */
+    topOfPlate() {
+        let top = this.printBox && (this.frozenMeshes.length || this.mergedMeshes.length || this.printedGeometry.length) ? this.printBox.top : 0;
+        for (const mesh of this.scene.meshes) {
+            if (mesh.metadata && mesh.metadata.modelId && mesh.isEnabled()) {
+                top = Math.max(top, mesh.getBoundingInfo().boundingBox.maximumWorld.y);
+            }
+        }
+        return top;
+    }
+
+    /** Head up and aside. After a print a sliding plate also comes forward, as real ones do. */
+    parkHead(present = false) {
+        const { park, present: forward } = this.body.style;
+        this.parked = true;
+        this.presenting = present;
+        const y = Math.max(100, Math.min(235, this.topOfPlate() + 35));
+        this.body.aim(park.x, y, present && forward ? forward : park.z, PARK_RATE);
+    }
+
+    updatePrinter() {
+        const dt = this.engine.getDeltaTime() / 1000;
+        // Models are added, dragged and resized in many places; looking twice a second is
+        // simpler than having each of them tell the head to make room.
+        this._parkCheck = (this._parkCheck || 0) + dt;
+        if (this.parked && this._parkCheck > 0.5) {
+            this._parkCheck = 0;
+            this.parkHead(this.presenting);
+        }
+        this.body.step(dt, this.isPlaying);
+        this.updateView(dt);
+
+        this._screenCheck = (this._screenCheck || 0) + dt;
+        if (this._screenCheck > 0.25) {
+            this._screenCheck = 0;
+            const total = this.commands.length;
+            const done = total ? this.currentCommandIndex / total * 100 : 0;
+            this.body.showStatus({
+                state: this.isHeating ? 'Heating' : this.isPlaying ? 'Printing' : done >= 100 ? 'Finished' : done > 0 ? 'Paused' : 'Ready',
+                hot: this.currentHotendTemp,
+                bed: this.currentBedTemp,
+                percent: done
+            });
+        }
     }
 
     /**
-     * Create print head mesh with realistic printer frame
+     * Camera for a view: 'printer' is the whole machine, 'close' is the print, or the models
+     * and plate before there is one. Targets are measured from the room, which the camera rides on.
      */
-    createPrintHead() {
-        // Main printer frame assembly
-        const printerFrame = new BABYLON.TransformNode("printerFrame", this.scene);
+    viewFor(mode) {
+        const v = this.body.style.view;
+        if (mode === 'printer') {
+            return { alpha: v.alpha, beta: v.beta, radius: v.radius, target: new BABYLON.Vector3(...v.target) };
+        }
+        const box = this.printBox;
+        if (!box) {
+            return { alpha: v.alpha, beta: 1.1, radius: 330, target: new BABYLON.Vector3(0, 15, 0).subtract(this.body.roomAt(this.body.target)) };
+        }
+        let target = box.center.clone();
+        if (this.parked) {
+            target.subtractInPlace(this.body.roomAt(this.body.target));
+        } else if (this.body.id === 'cube') {
+            target.y = -target.y; // the nozzle stays put here and the print sinks below it
+        } else if (this.body.id !== 'delta') {
+            target.z = 0; // the plate slides either side of the nozzle
+        }
+        return { alpha: v.alpha, beta: 1.2, radius: Math.max(150, Math.min(520, box.size * 3)), target };
+    }
 
-        // Materials
-        const frameMaterial = new BABYLON.StandardMaterial("frameMaterial", this.scene);
-        frameMaterial.diffuseColor = new BABYLON.Color3(0.2, 0.2, 0.22); // Dark gray aluminum
-        frameMaterial.specularColor = new BABYLON.Color3(0.3, 0.3, 0.3);
+    jumpToView(to) {
+        // The target goes first: setting it makes Babylon work the angles and distance out again.
+        this.camera.target = to.target;
+        this.camera.alpha = to.alpha;
+        this.camera.beta = to.beta;
+        this.camera.radius = to.radius;
+    }
 
-        const railMaterial = new BABYLON.StandardMaterial("railMaterial", this.scene);
-        railMaterial.diffuseColor = new BABYLON.Color3(0.5, 0.5, 0.52); // Lighter metal
-        railMaterial.specularColor = new BABYLON.Color3(0.5, 0.5, 0.5);
+    setView(mode) {
+        this.viewMode = mode;
+        this.startViewMove(this.viewFor(mode));
+        if (this.onViewChange) this.onViewChange(mode);
+    }
 
-        const beltMaterial = new BABYLON.StandardMaterial("beltMaterial", this.scene);
-        beltMaterial.diffuseColor = new BABYLON.Color3(0.1, 0.1, 0.1); // Black rubber
+    /** Keep the print in frame when the plate moves off, without undoing the student's own angle or zoom. */
+    followPrint() {
+        if (this.viewMode !== 'close') return;
+        const { alpha, beta, radius } = this._viewMove ? this._viewMove.to : this.camera;
+        this.startViewMove({ alpha, beta, radius, target: this.viewFor('close').target });
+    }
 
-        const motorMaterial = new BABYLON.StandardMaterial("motorMaterial", this.scene);
-        motorMaterial.diffuseColor = new BABYLON.Color3(0.15, 0.15, 0.16); // Dark stepper motor
+    startViewMove(to) {
+        const c = this.camera;
+        // Turn the short way round if the student has circled the printer.
+        const lap = Math.PI * 2;
+        to.alpha += Math.round((c.alpha - to.alpha) / lap) * lap;
+        this._viewMove = { t: 0, to, from: { alpha: c.alpha, beta: c.beta, radius: c.radius, target: c.target.clone() } };
+    }
 
-        // Frame dimensions (matching build plate size)
-        const frameHeight = 250;
-        const frameWidth = 220;
-        const frameDepth = 220;
-        const postSize = 2;
-
-        // Create 4 vertical corner posts
-        const posts = [
-            { x: -frameWidth/2, z: -frameDepth/2 },
-            { x: frameWidth/2, z: -frameDepth/2 },
-            { x: -frameWidth/2, z: frameDepth/2 },
-            { x: frameWidth/2, z: frameDepth/2 }
-        ];
-
-        posts.forEach((pos, i) => {
-            const post = BABYLON.MeshBuilder.CreateBox(`post${i}`, {
-                width: postSize,
-                height: frameHeight,
-                depth: postSize
-            }, this.scene);
-            post.position = new BABYLON.Vector3(pos.x, frameHeight/2, pos.z);
-            post.material = frameMaterial;
-            post.parent = printerFrame;
-            post.isPickable = false;
+    updateView(dt) {
+        const m = this._viewMove;
+        if (!m) return;
+        m.t = Math.min(1, m.t + dt / 0.9);
+        const k = m.t * m.t * (3 - 2 * m.t);
+        const mix = (a, b) => a + (b - a) * k;
+        this.jumpToView({
+            alpha: mix(m.from.alpha, m.to.alpha),
+            beta: mix(m.from.beta, m.to.beta),
+            radius: mix(m.from.radius, m.to.radius),
+            target: BABYLON.Vector3.Lerp(m.from.target, m.to.target, k)
         });
-
-        // Top horizontal frame bars
-        const topBar1 = BABYLON.MeshBuilder.CreateBox("topBar1", {
-            width: frameWidth,
-            height: postSize,
-            depth: postSize
-        }, this.scene);
-        topBar1.position = new BABYLON.Vector3(0, frameHeight, -frameDepth/2);
-        topBar1.material = frameMaterial;
-        topBar1.parent = printerFrame;
-        topBar1.isPickable = false;
-
-        const topBar2 = BABYLON.MeshBuilder.CreateBox("topBar2", {
-            width: frameWidth,
-            height: postSize,
-            depth: postSize
-        }, this.scene);
-        topBar2.position = new BABYLON.Vector3(0, frameHeight, frameDepth/2);
-        topBar2.material = frameMaterial;
-        topBar2.parent = printerFrame;
-        topBar2.isPickable = false;
-
-        // Moving gantry assembly (this whole thing moves up/down for Z-axis)
-        this.xGantry = new BABYLON.TransformNode("xGantry", this.scene);
-        this.xGantry.parent = printerFrame;
-
-        // Y-axis support arms (vertical rails on each side - extend UP from the rail)
-        const yArmLeft = BABYLON.MeshBuilder.CreateBox("yArmLeft", {
-            width: 2,
-            height: 10,
-            depth: 2
-        }, this.scene);
-        yArmLeft.position = new BABYLON.Vector3(-frameWidth/2 + 5, 5, 0); // Positioned above rail
-        yArmLeft.material = railMaterial;
-        yArmLeft.parent = this.xGantry;
-        yArmLeft.isPickable = false;
-        yArmLeft.renderingGroupId = 2; // Render on top of print
-
-        const yArmRight = BABYLON.MeshBuilder.CreateBox("yArmRight", {
-            width: 2,
-            height: 10,
-            depth: 2
-        }, this.scene);
-        yArmRight.position = new BABYLON.Vector3(frameWidth/2 - 5, 5, 0); // Positioned above rail
-        yArmRight.material = railMaterial;
-        yArmRight.parent = this.xGantry;
-        yArmRight.isPickable = false;
-        yArmRight.renderingGroupId = 2; // Render on top of print
-
-        // X-axis rail (horizontal, mounted on the Y-arms)
-        const xRail = BABYLON.MeshBuilder.CreateBox("xRail", {
-            width: frameWidth - 10,
-            height: 1.5,
-            depth: 1.5
-        }, this.scene);
-        xRail.position = new BABYLON.Vector3(0, 0, 0);
-        xRail.material = railMaterial;
-        xRail.parent = this.xGantry;
-        xRail.isPickable = false;
-        xRail.renderingGroupId = 2; // Render on top of print
-
-        // X-axis belt
-        const xBelt = BABYLON.MeshBuilder.CreateBox("xBelt", {
-            width: frameWidth - 10,
-            height: 0.5,
-            depth: 0.5
-        }, this.scene);
-        xBelt.position = new BABYLON.Vector3(0, 0, -2);
-        xBelt.material = beltMaterial;
-        xBelt.parent = this.xGantry;
-        xBelt.isPickable = false;
-        xBelt.renderingGroupId = 2; // Render on top of print
-
-        // X-axis stepper motors
-        const motorSize = 3;
-        const xMotor1 = BABYLON.MeshBuilder.CreateBox("xMotor1", {
-            width: motorSize,
-            height: motorSize,
-            depth: motorSize
-        }, this.scene);
-        xMotor1.position = new BABYLON.Vector3(-frameWidth/2 + 5, 0, 0);
-        xMotor1.material = motorMaterial;
-        xMotor1.parent = this.xGantry;
-        xMotor1.isPickable = false;
-        xMotor1.renderingGroupId = 2; // Render on top of print
-
-        const xMotor2 = BABYLON.MeshBuilder.CreateBox("xMotor2", {
-            width: motorSize,
-            height: motorSize,
-            depth: motorSize
-        }, this.scene);
-        xMotor2.position = new BABYLON.Vector3(frameWidth/2 - 5, 0, 0);
-        xMotor2.material = motorMaterial;
-        xMotor2.parent = this.xGantry;
-        xMotor2.isPickable = false;
-        xMotor2.renderingGroupId = 2; // Render on top of print
-
-        // Print head carriage (moves along X-axis rail)
-        const headGroup = new BABYLON.TransformNode("printHead", this.scene);
-        headGroup.parent = this.xGantry;
-
-        // Carriage block (sits ON TOP of the rail)
-        const carriage = BABYLON.MeshBuilder.CreateBox("carriage", {
-            width: 8,
-            height: 2,
-            depth: 6
-        }, this.scene);
-        carriage.position.y = 1; // Sits on top of rail (rail is at Y=0)
-        carriage.material = frameMaterial;
-        carriage.parent = headGroup;
-        carriage.isPickable = false;
-        carriage.renderingGroupId = 2; // Render on top of print
-
-        // Hotend mount (hangs BELOW carriage)
-        const block = BABYLON.MeshBuilder.CreateBox("headBlock", {
-            width: 6,
-            height: 4,
-            depth: 6
-        }, this.scene);
-        block.position.y = -2; // Below the rail
-        block.parent = headGroup;
-        block.isPickable = false;
-
-        // Hot end (hangs BELOW mount)
-        const hotend = BABYLON.MeshBuilder.CreateCylinder("hotend", {
-            height: 4,
-            diameterTop: 3,
-            diameterBottom: 1
-        }, this.scene);
-        hotend.position.y = -6; // Below mount
-        hotend.parent = headGroup;
-        hotend.isPickable = false;
-
-        // Nozzle (at the tip, BELOW everything)
-        const nozzle = BABYLON.MeshBuilder.CreateCylinder("nozzle", {
-            height: 1,
-            diameterTop: 1,
-            diameterBottom: 0.2
-        }, this.scene);
-        nozzle.position.y = -8.5; // Nozzle tip
-        nozzle.parent = headGroup;
-        nozzle.isPickable = false;
-
-        // Cooling fan (on side of hotend)
-        const fan = BABYLON.MeshBuilder.CreateBox("fan", {
-            width: 4,
-            height: 4,
-            depth: 1
-        }, this.scene);
-        fan.position = new BABYLON.Vector3(-4, -2, 0); // Level with hotend mount
-        fan.material = frameMaterial;
-        fan.parent = headGroup;
-        fan.isPickable = false;
-        fan.renderingGroupId = 2; // Render on top of print
-
-        // Extruder motor (on top of carriage, ABOVE rail)
-        const extruderMotor = BABYLON.MeshBuilder.CreateBox("extruderMotor", {
-            width: 3,
-            height: 3,
-            depth: 3
-        }, this.scene);
-        extruderMotor.position = new BABYLON.Vector3(0, 2.5, 4); // On top of carriage
-        extruderMotor.material = motorMaterial;
-        extruderMotor.parent = headGroup;
-        extruderMotor.isPickable = false;
-        extruderMotor.renderingGroupId = 2; // Render on top of print
-
-        // Material for hotend
-        const headMaterial = new BABYLON.StandardMaterial("headMaterial", this.scene);
-        headMaterial.diffuseColor = new BABYLON.Color3(0.7, 0.3, 0.3);
-        headMaterial.emissiveColor = new BABYLON.Color3(0.2, 0.1, 0.1);
-        block.material = headMaterial;
-        hotend.material = headMaterial;
-        nozzle.material = headMaterial;
-
-        // Store material reference for retraction indicator
-        this.printHeadMaterial = headMaterial;
-
-        // Set rendering group to render on top of print
-        block.renderingGroupId = 2;
-        hotend.renderingGroupId = 2;
-        nozzle.renderingGroupId = 2;
-
-        // Start position - nozzle at build plate level
-        headGroup.position = new BABYLON.Vector3(0, 0, 0);
-        this.xGantry.position = new BABYLON.Vector3(0, 8.5, 0); // Nozzle is 8.5 units below rail, so gantry at 8.5 puts nozzle at Y=0
-        this.printHead = headGroup;
-        this.isRetracted = false;
+        if (m.t === 1) this._viewMove = null;
     }
 
     /**
@@ -416,35 +344,19 @@ class PrinterSimulator {
         // Lock the color at load time to prevent mid-print color changes
         this.lockedPrintColor = this.filamentColor.clone();
 
-        // Move print head to starting position of first EXTRUDING move
-        if (this.commands.length > 0 && this.printHead && this.xGantry) {
-            // Find first extruding command (skip initial travel moves)
-            const firstExtrudingCmd = this.commands.find(cmd => cmd.extruding);
-            const firstCmd = firstExtrudingCmd || this.commands[0];
-
-            const startPos = new BABYLON.Vector3(
-                firstCmd.from.x,
-                firstCmd.from.z,
-                firstCmd.from.y
-            );
-
-            // Position print head at starting location
-            this.printHead.position.x = startPos.x;
-            this.xGantry.position.z = startPos.z;
-            this.xGantry.position.y = startPos.y + 8.5;
-        }
-
-        // Center camera on print
         if (this.commands.length > 0) {
             const parser = new GCodeParser();
             parser.commands = commands;
-            const bbox = parser.getBoundingBox();
-            const center = new BABYLON.Vector3(
-                (bbox.min.x + bbox.max.x) / 2,
-                (bbox.min.z + bbox.max.z) / 2,
-                (bbox.min.y + bbox.max.y) / 2
-            );
-            this.camera.target = center;
+            const { min, max } = parser.getBoundingBox();
+            this.printBox = {
+                center: new BABYLON.Vector3((min.x + max.x) / 2, (min.z + max.z) / 2, (min.y + max.y) / 2),
+                size: Math.max(max.x - min.x, max.y - min.y, max.z - min.z),
+                top: max.z
+            };
+            this.parkHead();
+            // A second Slice keeps the zoom the student has set.
+            if (this.viewMode === 'close') this.followPrint();
+            else this.setView('close');
         }
     }
 
@@ -583,25 +495,15 @@ class PrinterSimulator {
         this.lastFrameTime = 0; // Reset timing
         this.frameAccumulator = 0;
 
-        // Move print head to starting position of first EXTRUDING command
-        if (this.commands.length > 0 && this.printHead && this.xGantry) {
-            // Find first extruding command (skip initial travel moves)
-            const firstExtrudingCmd = this.commands.find(cmd => cmd.extruding);
-            const firstCmd = firstExtrudingCmd || this.commands[0];
-
-            const startPos = new BABYLON.Vector3(
-                firstCmd.from.x,
-                firstCmd.from.z,
-                firstCmd.from.y
-            );
-
-            // Position print head at starting location
-            this.printHead.position.x = startPos.x;
-            this.xGantry.position.z = startPos.z;
-            this.xGantry.position.y = startPos.y + 8.5;
-        }
+        if (this.currentCommandIndex === 0) this.goToStart();
 
         this.animate();
+    }
+
+    goToStart(rate) {
+        const from = this.startOfPrint();
+        if (!from) return;
+        this.moveHead(from.x, from.z, from.y, rate);
     }
 
     /**
@@ -622,6 +524,8 @@ class PrinterSimulator {
         this.lastFrameTime = 0;
         this.clearPrint();
         this.resetTemperature();
+        this.parkHead();
+        this.followPrint();
     }
 
     /**
@@ -649,6 +553,8 @@ class PrinterSimulator {
                 this.mergeFrozenMeshes();
                 // Enable click-to-remove interaction on the finished print
                 this.enablePrintInteraction();
+                this.parkHead(true);
+                this.followPrint();
                 this.onComplete && this.onComplete();
             }
             return;
@@ -721,11 +627,7 @@ class PrinterSimulator {
                     }
 
                     // Ensure print head is at final position
-                    if (this.printHead && this.xGantry) {
-                        this.printHead.position.x = to.x;
-                        this.xGantry.position.z = to.z;
-                        this.xGantry.position.y = to.y + 8.5;
-                    }
+                    this.moveHead(to.x, to.y, to.z);
 
                     // Freeze completed segment on travel moves
                     if (!command.extruding && this.currentSegment.length > 1) {
@@ -822,11 +724,7 @@ class PrinterSimulator {
         const currentPos = BABYLON.Vector3.Lerp(from, to, progress);
 
         // Move print head smoothly
-        if (this.printHead && this.xGantry) {
-            this.printHead.position.x = currentPos.x;
-            this.xGantry.position.z = currentPos.z;
-            this.xGantry.position.y = currentPos.y + 8.5;
-        }
+        this.moveHead(currentPos.x, currentPos.y, currentPos.z);
 
         // Show partial extrusion if extruding
         if (command.extruding) {
@@ -897,18 +795,7 @@ class PrinterSimulator {
             this._updateOverhangVisibility();
         }
 
-        // Move gantry and print head to simulate real printer mechanics
-        if (this.printHead && this.xGantry) {
-            // X-axis: Print head carriage moves left/right along the X-rail
-            this.printHead.position.x = to.x;
-
-            // Y-axis: Entire gantry assembly moves forward/back
-            this.xGantry.position.z = to.z;
-
-            // Z-axis: Entire gantry assembly moves up/down
-            // Nozzle is 8.5 units below the gantry rail, so add 8.5 to keep nozzle at correct height
-            this.xGantry.position.y = to.y + 8.5;
-        }
+        if (!this.isQuickPrinting) this.moveHead(to.x, to.y, to.z);
 
         // Only create geometry when extruding
         if (command.extruding) {
@@ -1609,15 +1496,18 @@ class PrinterSimulator {
      * Toggle visibility of printer components
      */
     togglePrintHead(visible) {
-        if (this.printHead) {
-            this.printHead.setEnabled(visible);
-        }
+        this.headVisible = visible;
+        this.applyVisibility();
+    }
+
+    togglePrinterBody(visible) {
+        this.bodyVisible = visible;
+        this.applyVisibility();
     }
 
     toggleBuildPlate(visible) {
-        if (this.buildPlate) {
-            this.buildPlate.setEnabled(visible);
-        }
+        this.bedVisible = visible;
+        this.applyVisibility();
     }
 
     /**
@@ -1674,6 +1564,7 @@ class PrinterSimulator {
         const b = parseInt(hex.substring(4, 6), 16) / 255;
 
         this.filamentColor = new BABYLON.Color3(r, g, b);
+        this.body.setFilament(this.filamentColor);
     }
 
     /**
@@ -1745,10 +1636,8 @@ class PrinterSimulator {
 
                 // Build all geometry in bulk from collected segments
                 this._bulkBuildGeometry(() => {
-                    // Hide print head since print is complete
-                    if (this.printHead) {
-                        this.printHead.setEnabled(false);
-                    }
+                    this.parkHead(true);
+                    this.followPrint();
 
                     // Enable click-to-remove interaction on the finished print
                     this.enablePrintInteraction();
@@ -1792,6 +1681,7 @@ class PrinterSimulator {
         if (this.isHeating) return;
 
         this.isHeating = true;
+        if (this.currentCommandIndex === 0) this.goToStart(PARK_RATE);
         const startTime = Date.now();
 
         // Simulate heat-up (takes about 2-3 seconds)
@@ -2779,15 +2669,9 @@ class PrinterSimulator {
         this.totalPointCount = 0;
         this.lockedPrintColor = null;
 
-        // Re-show print head at home position
-        if (this.printHead) {
-            this.printHead.setEnabled(true);
-            this.printHead.position.x = 0;
-        }
-        if (this.xGantry) {
-            this.xGantry.position.y = 8.5;
-            this.xGantry.position.z = 0;
-        }
+        this.currentCommandIndex = 0;
+        this.parkHead();
+        this.followPrint();
 
         // Notify via callback if available
         if (this.onPrintRemoved) {
