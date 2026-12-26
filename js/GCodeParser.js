@@ -54,6 +54,8 @@ class GCodeParser {
                 else if (line.startsWith('; Sparse')) { part = 'infill'; width = infillWidth; }
                 else if (line.startsWith('; Solid layer')) { part = 'solid'; width = 0.15; }
                 else if (line.startsWith('; Solid surface')) { part = 'solid'; width = solidCounts ? 0.175 : 0; }
+                else if (line.startsWith('; Brim')) { part = 'brim'; width = 0.4; }
+                else if (line.startsWith('; Walls')) { part = 'wall'; width = 0.4; }
                 else if (line.startsWith('; Support')) { part = 'support'; width = 0.4; }
                 // Check for layer comments (e.g., "; Layer 1 (Z=0.20)")
                 if (line.toLowerCase().includes('layer')) {

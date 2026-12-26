@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>3D Printer Simulator</title>
-    <link rel="stylesheet" href="css/style.css?v=26">
+    <link rel="stylesheet" href="css/style.css?v=27">
     <script src="https://cdn.jsdelivr.net/npm/babylonjs@9.37.0/babylon.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/babylonjs-materials@9.37.0/babylonjs.materials.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@9.37.0/babylonjs.serializers.min.js"></script>
@@ -174,6 +174,13 @@
                             <button id="load-url-btn" class="btn btn-secondary">Load from link</button>
                             <div class="hint">A direct link to a .stl file. Many model sites block this: download the file and upload it instead.</div>
                         </details>
+                        <details class="link-loader">
+                            <summary>Test parts</summary>
+                            <div class="hint">Hard to print on purpose. Turn on Print failures under the picture, then see if you can get a clean print.</div>
+                            <button type="button" class="btn btn-secondary gap-top" onclick="loadTestPart('bridge')">Bridge</button>
+                            <button type="button" class="btn btn-secondary gap-top" onclick="loadTestPart('pencil')">Pencil</button>
+                            <button type="button" class="btn btn-secondary gap-top" onclick="loadTestPart('bar')">Long bar</button>
+                        </details>
                         <div id="save-status"></div>
                     </div>
                 </div>
@@ -307,6 +314,12 @@
             <canvas id="renderCanvas"></canvas>
             <div id="starter-hint" class="starter-hint" hidden>This little house is a 3D model. Press <strong>Slice</strong> to cut it into layers, then <strong>Print</strong>. Or try <strong>Learning</strong> (top left) to print a cube one layer at a time. <button type="button" onclick="this.parentNode.hidden = true" aria-label="Close">&times;</button></div>
 
+            <div id="failure-card" class="view-card" role="status" hidden>
+                <button type="button" onclick="this.parentNode.hidden = true" aria-label="Close">&times;</button>
+                <strong>What went wrong</strong>
+                <ul id="failure-list"></ul>
+            </div>
+
             <div id="view-bar">
                 <div id="view-switch" class="segmented" role="group" aria-label="Camera">
                     <button type="button" data-view="printer">Whole printer</button>
@@ -416,6 +429,7 @@
                                 <option value="plate">Supports from the plate</option>
                                 <option value="everywhere">Supports everywhere</option>
                             </select>
+                            <label class="inline-checkbox" title="Brim: 5 mm of flat rings around the foot, to hold it on the plate"><input type="checkbox" id="dock-brim"> Brim</label>
                             <label class="inline-checkbox" title="Color the parts that print over air"><input type="checkbox" id="show-overhangs" checked> Overhangs</label>
                             <select id="dock-filament-type" class="sm" title="Filament Type">
                                 <option value="pla" selected>PLA</option>
@@ -423,6 +437,8 @@
                                 <option value="abs">ABS</option>
                                 <option value="tpu">TPU</option>
                             </select>
+                            <label class="inline-checkbox" title="Off: every print comes out perfect. On: it can go wrong the way a real one does"><input type="checkbox" id="print-failures"> Print failures</label>
+                            <span class="help-icon help-icon-sm" onclick="showHelp('failures')">?</span>
                         </div>
                         <div class="toolbar-divider"></div>
                         <!-- Export -->
@@ -533,12 +549,13 @@
         </div>
     </div>
 
-    <script src="js/GCodeParser.js?v=26"></script>
-    <script src="js/GCodeGenerator.js?v=26"></script>
-    <script src="js/STLSlicer.js?v=26"></script>
-    <script src="js/PrinterModels.js?v=26"></script>
-    <script src="js/PrinterSimulator.js?v=26"></script>
-    <script src="js/main.js?v=26"></script>
+    <script src="js/GCodeParser.js?v=27"></script>
+    <script src="js/GCodeGenerator.js?v=27"></script>
+    <script src="js/STLSlicer.js?v=27"></script>
+    <script src="js/PrintFailures.js?v=27"></script>
+    <script src="js/PrinterModels.js?v=27"></script>
+    <script src="js/PrinterSimulator.js?v=27"></script>
+    <script src="js/main.js?v=27"></script>
 
     <script>
     // Help content database
@@ -593,7 +610,11 @@
         },
         'slicer': {
             title: 'Slicer',
-            content: '<div class="help-section"><p>The slicer turns the model into layers and G-code. <strong>Quality</strong> picks the layer height: Fast 0.3 mm, Normal 0.2 mm, Detailed 0.1 mm. <strong>Infill</strong> sets how full the inside is. Press Slice again after changing anything.</p><p><strong>Supports</strong> are thin columns of plastic the printer builds under parts that would otherwise print over air, like the bottom of a ball or a chin. You snap them off afterwards. <strong>From the plate</strong> only builds columns that stand on the build plate; <strong>Everywhere</strong> can also stand them on the model itself. A part that leans out less than about 45 degrees prints fine without them.</p></div>'
+            content: '<div class="help-section"><p>The slicer turns the model into layers and G-code. <strong>Quality</strong> picks the layer height: Fast 0.3 mm, Normal 0.2 mm, Detailed 0.1 mm. <strong>Infill</strong> sets how full the inside is. Press Slice again after changing anything.</p><p><strong>Supports</strong> are thin columns of plastic the printer builds under parts that would otherwise print over air, like the bottom of a ball or a chin. You snap them off afterwards. <strong>From the plate</strong> only builds columns that stand on the build plate; <strong>Everywhere</strong> can also stand them on the model itself. A part that leans out less than about 45 degrees prints fine without them.</p><p>A <strong>Brim</strong> is 5 mm of flat rings around the foot of the part. It gives a small foot more to hold on with, and you peel it off afterwards.</p></div>'
+        },
+        'failures': {
+            title: 'Print failures',
+            content: '<div class="help-section"><p>With this off, every print comes out perfect. Turn it on and a print can go wrong the way a real one does. Nothing is random: the same slice on the same printer goes the same way every time, so you can fix the cause and print again.</p><ul><li><strong>Sagging</strong>: plastic comes out soft and needs something under it. A bridge held at both ends is fine when it is short and sags more as it gets longer. An edge with nothing under it droops or falls. Fix: turn on Supports, or turn the part so there is less over air.</li><li><strong>Lifting corners</strong>: plastic shrinks as it cools and pulls the corners up. ABS does it most, and longer parts pull harder. PLA and PETG hardly do. Fix: a Brim, the Enclosed printer (it keeps the air warm), or a different plastic.</li><li><strong>Spaghetti</strong>: a tall part on a small foot can break loose, sooner if the nozzle hits a drooping edge. The printer cannot tell, so it keeps pushing out plastic with nothing to land on. Fix: a Brim, Supports, or lay the part down.</li></ul><p>How far ABS lifts comes from measured test prints. How far a bridge sags and when a part breaks loose are our estimates, so a real printer may do a little better or worse.</p></div>'
         },
         'gcode': {
             title: 'G-code',

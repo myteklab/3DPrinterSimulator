@@ -2007,12 +2007,39 @@ details.link-loader[open] > summary { margin-bottom: 6px; }
 /* All of the slicer settings show, on two rows if they need them; Export sat below the edge. */
 #bottom-dock:not([style*="height"]):has(#dock-settings-panel.active) { height: auto; }
 
-/* Too narrow to lay cards over the picture: they go under it, and the status box shows the essentials. */
+#failure-card {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    z-index: 95;
+    width: min(330px, calc(100% - 282px));
+    max-height: calc(100% - 130px);
+    overflow: auto;
+    font-size: 13px;
+    line-height: 1.45;
+    border-color: #f59e0b;
+}
+#failure-card[hidden] { display: none; }
+#failure-card button { float: right; background: none; border: none; color: var(--text-2); font-size: 18px; line-height: 1; cursor: pointer; }
+#failure-card ul { margin: 6px 0 0; padding-left: 16px; }
+#failure-card li + li { margin-top: 6px; }
+
+.toolbar-group.grow { flex-wrap: wrap; }
+
+/* The welcome note is centered until the status box needs that room. */
+@media (max-width: 1340px) {
+    .starter-hint { left: 12px; transform: none; width: min(520px, calc(100% - 282px)); }
+}
+@media (max-width: 900px) {
+    #printer-hud { top: 8px; right: 8px; width: 150px; }
+    .hud-row:has(#hud-line, #hud-pos-x, #hud-temp, #hud-bed-temp) { display: none; }
+    .starter-hint, #failure-card { width: calc(100% - 182px); }
+}
+
+/* Too narrow to lay cards over the picture: they go under it. */
 @media (max-width: 640px) {
-    .toolbar-group.grow { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; }
+    .toolbar-group.grow { flex: 1 1 100%; justify-content: flex-start; }
     #view-bar { position: static; padding: 6px 8px; gap: 6px; background: var(--panel); }
     #view-bar .view-card { padding: 4px 8px; }
     #cut-slider { width: 150px; }
-    #printer-hud { top: 8px; right: 8px; width: 150px; }
-    .hud-row:has(#hud-line, #hud-pos-x, #hud-temp, #hud-bed-temp) { display: none; }
 }

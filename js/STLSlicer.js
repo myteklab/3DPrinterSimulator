@@ -512,6 +512,7 @@ class STLSlicer {
             const paths = allPaths[i];
 
             if (paths.length > 0) {
+                if (i === 0) for (const line of this.brimLines(paths)) gcode.push(line.replace(/E0/, () => `E${extrusionCounter += 3}`));
                 // Draw all perimeter paths
                 for (let pathIdx = 0; pathIdx < paths.length; pathIdx++) {
                     const path = paths[pathIdx];
@@ -589,6 +590,7 @@ class STLSlicer {
             const paths = allPaths[i];
 
             if (paths.length > 0) {
+                if (i === 0) for (const line of this.brimLines(paths)) gcode.push(line.replace(/E0/, () => `E${extrusionCounter += 3}`));
                 // Draw all perimeter paths (separate shapes like letters A, B, C)
                 for (let pathIdx = 0; pathIdx < paths.length; pathIdx++) {
                     const path = paths[pathIdx];
@@ -723,9 +725,14 @@ class STLSlicer {
     // upper half of anything round printed solid. A real slicer works per spot,
     // so a dome gets a thin skin and keeps its infill inside.
     layerInfillLines(i, allPaths, bbox, infillPattern, infillDensity) {
-        const out = [];
+        const sparse = [], out = [];
         const paths = allPaths[i];
+        const support = this._supportLines && this._supportLines[i];
+        // Over a gap the first lines go across it, from edge to edge, and the rest lie on those.
+        const { air, across } = this.bridgeWay(paths, i ? allPaths[i - 1] : null, bbox);
+        const held = i > 1 && this._supportLines && (this._supportLines[i - 2] || []).length;
         if (infillDensity > 0) {
+            const out = sparse;
             out.push(`; Sparse infill (${infillDensity}%)`);
             const drawn = this.patternPaths(paths, infillPattern, infillDensity);
             if (drawn) {
@@ -750,7 +757,7 @@ class STLSlicer {
         const wallGap = this.nozzleDiameter / 2;
         const inset = 0.2;
         let first = true;
-        for (const vertical of [false, true]) {
+        for (const vertical of across && !held ? [true, false] : [false, true]) {
             const lo = (vertical ? bbox.minX : bbox.minY) + inset;
             const hi = (vertical ? bbox.maxX : bbox.maxY) - inset;
             const pieces = [];
@@ -774,16 +781,36 @@ class STLSlicer {
                 out.push(`G1 ${at(e0)} E0 F1500`);
             });
         }
-        const support = this._supportLines && this._supportLines[i];
+        if (air) out.push(...sparse);
+        else out.unshift(...sparse);
         if (support && support.length) {
             out.push('; Support');
-            support.forEach(([x0, x1, y], k) => {
-                const [s0, e0] = k % 2 === 0 ? [x0, x1] : [x1, x0];
-                out.push(`G0 X${s0.toFixed(3)} Y${y.toFixed(3)}`);
-                out.push(`G1 X${e0.toFixed(3)} Y${y.toFixed(3)} E0 F1500`);
+            support.forEach(([xa, ya, xb, yb], k) => {
+                const [p, q, r, s] = k % 2 === 0 ? [xa, ya, xb, yb] : [xb, yb, xa, ya];
+                out.push(`G0 X${p.toFixed(3)} Y${q.toFixed(3)}`);
+                out.push(`G1 X${r.toFixed(3)} Y${s.toFixed(3)} E0 F1500`);
             });
         }
         return out;
+    }
+
+    // Does this layer reach over nothing, and is the gap held at both ends front to back rather
+    // than side to side? (The mat on top of supports runs front to back, so over those it is always side to side.)
+    bridgeWay(paths, below, bbox) {
+        const held = [0, 0];
+        let air = 0;
+        if (below) [false, true].forEach((vertical, w) => {
+            const hi = vertical ? bbox.maxX : bbox.maxY;
+            for (let c = (vertical ? bbox.minX : bbox.minY) + 0.5; c < hi; c += 1) {
+                const own = this.insideIntervals(paths, c, vertical);
+                for (const [a, b] of this.subtractIntervals(own, this.insideIntervals(below, c, vertical))) {
+                    if (b - a < 1) continue;
+                    air += b - a;
+                    if (own.some(([p, q]) => a - p > 0.3 && q - b > 0.3)) held[w] += b - a;
+                }
+            }
+        });
+        return { air: air > 0, across: held[1] > held[0] };
     }
 
     // Finish one patch before starting the next. Taken row by row, the two thin strips under a
@@ -953,11 +980,13 @@ class STLSlicer {
     // Rings that follow the outline: contours of the distance to the nearest wall.
     // Shifting the outline inward point by point ties itself in knots at narrow
     // places and holes; a distance field has no such cases.
-    concentricPaths(paths, density) {
-        const spacing = density >= 100 ? this.nozzleDiameter * 0.875 : this.nozzleDiameter / (density / 100);
-        const { minX, minY, maxX, maxY } = this.getLayerBoundingBox(paths.flat());
+    concentricPaths(paths, density, brim = 0) {
+        const spacing = brim ? this.nozzleDiameter : density >= 100 ? this.nozzleDiameter * 0.875 : this.nozzleDiameter / (density / 100);
+        let { minX, minY, maxX, maxY } = this.getLayerBoundingBox(paths.flat());
+        // A brim is the same rings on the other side of the wall
+        minX -= brim; minY -= brim; maxX += brim; maxY += brim;
         const w = maxX - minX, d = maxY - minY;
-        const g = Math.max(Math.min(spacing / 3, 0.5), Math.sqrt(w * d / 15000));
+        const g = Math.max(Math.min(spacing / 3, 0.5), Math.sqrt(w * d / (brim ? 60000 : 15000)));
         const nx = Math.ceil(w / g) + 3, ny = Math.ceil(d / g) + 3;
         const x0 = minX - g, y0 = minY - g;
         const edges = [];
@@ -1002,7 +1031,7 @@ class STLSlicer {
             const spans = this.insideIntervals(paths, y0 + j * g, false);
             for (let i = 0; i < nx; i++) {
                 const x = x0 + i * g, at = j * nx + i;
-                dist[at] = Math.sqrt(dist[at]) * (spans.some(span => x >= span[0] && x <= span[1]) ? 1 : -1);
+                dist[at] = Math.sqrt(dist[at]) * (spans.some(span => x >= span[0] && x <= span[1]) !== brim > 0 ? 1 : -1);
             }
         }
 
@@ -1022,7 +1051,7 @@ class STLSlicer {
             if (k * spacing > hi) continue;
             const c = [at, at + 1, at + nx + 1, at + nx];
             const v = c.map(n => dist[n]);
-            for (; k * spacing <= hi; k++) {
+            for (; k * spacing <= hi && (!brim || k * spacing <= brim); k++) {
                 // A hair off the round number: a contour running exactly through grid points
                 // meets itself there and the ends no longer pair up.
                 const level = k * spacing + 0.0007;
@@ -1049,6 +1078,20 @@ class STLSlicer {
                 if (len > this.nozzleDiameter * 4) out.push(this.thinRing(ring, 0.03));
             }
         }
+        return out;
+    }
+
+    // Flat rings around the foot of the part, printed first and peeled off after. Around the
+    // outside only: in a hole they would be hard to cut out again.
+    brimLines(paths) {
+        if (!this.brimWidth) return [];
+        const outer = paths.filter(p => !paths.some(q => q !== p && this.isPointInPolygon(p[0], q)));
+        if (!outer.length) return [];
+        const out = ['; Brim'];
+        for (const ring of this.concentricPaths(outer, 100, this.brimWidth).reverse()) {
+            ring.forEach((p, k) => out.push(`${k ? 'G1' : 'G0'} X${p.x.toFixed(3)} Y${p.y.toFixed(3)}${k ? ' E0 F1500' : ''}`));
+        }
+        out.push('; Walls');
         return out;
     }
 
@@ -1103,10 +1146,13 @@ class STLSlicer {
         for (let k = 1; k < n; k++) {
             for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
                 if (!at(k, r, c) || at(k - 1, r, c)) continue;
+                // 45 degrees is one cell out for each cone of layers up, so only the layer that far
+                // down may hold it from the side. Any nearer layer counted once, and steep
+                // undersides like the bottom of a ball got no supports at all.
+                const low = Math.max(0, k - cone);
                 let held = false;
-                for (let m = Math.max(0, k - cone); m < k && !held; m++) {
-                    for (let dr = -1; dr <= 1 && !held; dr++) for (let dc = -1; dc <= 1; dc++) if (at(m, r + dr, c + dc)) { held = true; break; }
-                }
+                for (let dr = -1; dr <= 1 && !held; dr++) for (let dc = -1; dc <= 1; dc++) if (at(low, r + dr, c + dc)) { held = true; break; }
+                for (let m = low + 1; m < k && !held; m++) held = at(m, r, c);
                 if (held) continue;
                 let j = k - 2, column = [];
                 for (; j >= 0 && !at(j, r, c); j--) column.push(j);
@@ -1118,20 +1164,28 @@ class STLSlicer {
             }
         }
         const lines = [];
+        const filled = (k, r, c) => r >= 0 && r < rows && c >= 0 && c < cols && sup[k * cells + r * cols + c] === 1;
         for (let k = 0; k < n; k++) {
             const out = [];
-            for (let r = 0; r < rows; r += 2) {
+            // The last layer under the part is a closer mat laid across the rows, so nothing above
+            // it has more than a millimeter to cross.
+            const mat = (r, c) => k + 2 < n && filled(k, r, c) && at(k + 2, r, c) && !filled(k + 1, r, c);
+            const run = (count, on, add) => {
                 let start = -1;
-                for (let c = 0; c <= cols; c++) {
-                    const on = c < cols && sup[k * cells + r * cols + c] === 1 &&
-                        !at(k, r, c - 1) && !at(k, r, c + 1) && !at(k, r - 1, c) && !at(k, r + 1, c);
-                    if (on && start < 0) start = c;
-                    if (!on && start >= 0) {
-                        const xa = x0 + start * g + 0.2, xb = x0 + c * g - 0.2;
-                        if (xb - xa > 0.3) out.push([xa, xb, y0 + (r + 0.5) * g]);
-                        start = -1;
-                    }
+                for (let v = 0; v <= count; v++) {
+                    const yes = v < count && on(v);
+                    if (yes && start < 0) start = v;
+                    if (!yes && start >= 0) { add(start * g + 0.2, v * g - 0.2); start = -1; }
                 }
+            };
+            for (let r = 0; r < rows; r++) {
+                // Every other row, and always the one along the edge
+                run(cols, c => filled(k, r, c) && !mat(r, c) && (r % 2 === 0 || !filled(k, r + 1, c) || !filled(k, r - 1, c)) &&
+                    !at(k, r, c - 1) && !at(k, r, c + 1) && !at(k, r - 1, c) && !at(k, r + 1, c),
+                (a, b) => out.push([x0 + a, y0 + (r + 0.5) * g, x0 + b, y0 + (r + 0.5) * g]));
+            }
+            for (let c = 0; c < cols; c++) {
+                run(rows, r => mat(r, c), (a, b) => out.push([x0 + (c + 0.5) * g, y0 + a - 0.2, x0 + (c + 0.5) * g, y0 + b + 0.2]));
             }
             lines.push(out);
         }
@@ -1156,8 +1210,9 @@ class STLSlicer {
         const xs = [];
         for (let i = 0; i < e.length; i += 4) {
             const p = e[i], q = e[i + 2];
-            // Half open, so a corner shared by two edges counts once
-            if ((p < c) !== (q < c) && Math.abs(q - p) > 0.0001) xs.push(e[i + 1] + (c - p) / (q - p) * (e[i + 3] - e[i + 1]));
+            // Half open, so a corner shared by two edges counts once. Even the tiniest edge counts:
+            // skipping the one that closes a loop left an odd crossing, and a line shot across the gap.
+            if ((p < c) !== (q < c)) xs.push(e[i + 1] + (c - p) / (q - p) * (e[i + 3] - e[i + 1]));
         }
         xs.sort((a, b) => a - b);
         const out = [];
@@ -1253,11 +1308,9 @@ class STLSlicer {
             // Use < and >= to avoid counting vertices twice (classic scanline problem)
             // This ensures each vertex is only counted once
             if ((p1.y < y && p2.y >= y) || (p1.y >= y && p2.y < y)) {
-                if (Math.abs(p2.y - p1.y) > 0.0001) { // Avoid division by zero
-                    const t = (y - p1.y) / (p2.y - p1.y);
-                    const x = p1.x + t * (p2.x - p1.x);
-                    intersections.push(x);
-                }
+                const t = (y - p1.y) / (p2.y - p1.y);
+                const x = p1.x + t * (p2.x - p1.x);
+                intersections.push(x);
             }
         }
 
@@ -1278,11 +1331,9 @@ class STLSlicer {
             // Use < and >= to avoid counting vertices twice (classic scanline problem)
             // This ensures each vertex is only counted once
             if ((p1.x < x && p2.x >= x) || (p1.x >= x && p2.x < x)) {
-                if (Math.abs(p2.x - p1.x) > 0.0001) { // Avoid division by zero
-                    const t = (x - p1.x) / (p2.x - p1.x);
-                    const y = p1.y + t * (p2.y - p1.y);
-                    intersections.push(y);
-                }
+                const t = (x - p1.x) / (p2.x - p1.x);
+                const y = p1.y + t * (p2.y - p1.y);
+                intersections.push(y);
             }
         }
 

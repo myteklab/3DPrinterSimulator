@@ -15,6 +15,8 @@ class PrinterSimulator {
         this.pathLines = [];
         this.commands = [];
         this.currentCommandIndex = 0;
+        this.failures = null;  // what goes wrong in this print, or null for a perfect printer
+        this.falling = null;
         this.isPlaying = false;
         this.speed = 1.0;
         this.nozzleDiameter = 0.4;
@@ -259,6 +261,7 @@ class PrinterSimulator {
         this.body.step(dt, this.isPlaying);
         this.glowHead(dt);
         this.updateView(dt);
+        this.moveFalling(dt);
 
         this._screenCheck = (this._screenCheck || 0) + dt;
         if (this._screenCheck > 0.25) {
@@ -382,6 +385,8 @@ class PrinterSimulator {
      */
     loadCommands(commands) {
         this.commands = commands.filter(cmd => cmd.type === 'move');
+        this.commands.forEach((cmd, i) => { cmd.index = i; });
+        this.failures = null;
         this.currentCommandIndex = 0;
         this.clearPrint();
 
@@ -471,7 +476,11 @@ class PrinterSimulator {
     clearPrint() {
         // Clean up print interaction if active
         this.disablePrintInteraction();
+        this.settleFalling();
         this.cutAt(null);
+        this.met = new Set();
+        this.bentTo = null;
+        this.drawing = null;
         this._printedZ = null;
         this._updateOverhangVisibility();
 
@@ -547,6 +556,9 @@ class PrinterSimulator {
      * Start printing animation
      */
     play() {
+        // Pressing Print on a finished print starts it over
+        if (this.commands.length && this.currentCommandIndex >= this.commands.length) this.reset();
+        this.planPrint();
         this.isPlaying = true;
         this.lastFrameTime = 0; // Reset timing
         this.frameAccumulator = 0;
@@ -670,7 +682,7 @@ class PrinterSimulator {
                     );
 
                     // Complete the final segment if we were extruding
-                    if (command.extruding && this.lastInterpolatedPosition) {
+                    if (command.extruding && !command.drawn && this.lastInterpolatedPosition) {
                         const distance = BABYLON.Vector3.Distance(this.lastInterpolatedPosition, to);
                         if (distance > 0.001) {
                             // Add final segment to exact end point
@@ -779,6 +791,8 @@ class PrinterSimulator {
         // Interpolate position
         const currentPos = BABYLON.Vector3.Lerp(from, to, progress);
 
+        this.meetFailures(command);
+
         // Move print head smoothly
         this.moveHead(currentPos.x, currentPos.y, currentPos.z);
 
@@ -788,6 +802,11 @@ class PrinterSimulator {
         if (command.extruding) {
             if (!this.currentSegment.length) this.startSegment(command);
             this.isRetracted = false;
+            if (command.drawn) {
+                this.layDrawn(command, progress);
+                this.updateLineMesh();
+                return;
+            }
 
             // Add incremental line segment (only the new portion since last update)
             if (this.useLineRendering && progress > 0.01) { // Start showing at 1% progress
@@ -846,6 +865,7 @@ class PrinterSimulator {
             this._updateOverhangVisibility();
         }
 
+        this.meetFailures(command);
         if (!this.isQuickPrinting) this.moveHead(to.x, to.y, to.z);
         if (this.cut !== null) this.cutAt(null);
         if (command.extruding && !this.currentSegment.length) this.startSegment(command);
@@ -854,7 +874,10 @@ class PrinterSimulator {
         if (command.extruding) {
             this.isRetracted = false;
 
-            if (this.useLineRendering) {
+            if (command.drawn) {
+                this.layDrawn(command, 1);
+                if (!this.isQuickPrinting && this.speed < 50) this.updateLineMesh();
+            } else if (this.useLineRendering || this.failures) {
                 // For line rendering, add to current segment
                 this.addLineSegment(from, to, command.layer, true);
             } else {
@@ -865,7 +888,7 @@ class PrinterSimulator {
             this.isRetracted = true;
 
             // Freeze the completed segment immediately as static 3D tube
-            if (this.useLineRendering && this.currentSegment.length > 1) {
+            if ((this.useLineRendering || this.failures) && this.currentSegment.length > 1) {
                 const segmentCopy = this.takeSegment();
                 this.allPathSegments.push(segmentCopy); // Keep permanent copy for final render
                 // During quickPrint, skip per-segment freezing — geometry is built in bulk at the end
@@ -910,24 +933,142 @@ class PrinterSimulator {
     // stripes. Infill comes through as two-point moves hidden inside, and stays
     // at three sides, which keeps big prints fast.
     tubeSides(segment) {
+        if (segment.loose) return 5;
         return segment.length > 2 && !segment.inside ? 8 : 3;
     }
 
-    startSegment({ part, layer }) {
+    startSegment({ part, layer, loose, index, to }) {
         this.currentSegment.inside = part !== 'wall';
         this.currentSegment.layer = layer;
+        this.currentSegment.loose = loose;
+        this.currentSegment.index = index;
+        this.currentSegment.height = to.z; // where the printer thinks it is; a line that sagged lies lower
+    }
+
+    /** Works out what will go wrong, once, as a print starts. The page supplies onPlan. */
+    planPrint() {
+        if (this.currentCommandIndex === 0) this.failures = this.onPlan ? this.onPlan(this.commands) : null;
+    }
+
+    /** What goes wrong at this command, just before it prints. */
+    meetFailures(command) {
+        if (!this.failures || !command.extruding) return;
+        this.bendTo(command.to.z);
+        const { events, warps } = this.failures;
+        for (const f of [...events, ...warps]) {
+            if (f.at > command.index || this.met.has(f)) continue;
+            this.met.add(f);
+            if (f.kind === 'loose') this.partFalls(f);
+            if (this.onFailure) this.onFailure(f);
+        }
+    }
+
+    /** Plastic that did not land where it was sent. t is how much of the command is done. */
+    layDrawn(command, t) {
+        const seg = this.currentSegment, pts = command.drawn;
+        if (this.drawing !== command) { this.drawing = command; this.drawnFrom = seg.length; }
+        seg.length = this.drawnFrom; // the last frame's go at this same command
+        const end = (pts.length - 1) * t;
+        for (let i = 0; i <= end; i++) seg.push(new BABYLON.Vector3(pts[i].x, pts[i].z, pts[i].y));
+        const i = Math.floor(end), part = end - i;
+        if (part > 0.01) {
+            const a = pts[i], b = pts[i + 1];
+            seg.push(new BABYLON.Vector3(a.x + (b.x - a.x) * part, a.z + (b.z - a.z) * part, a.y + (b.y - a.y) * part));
+        }
+        this.lastSegmentCount = -1;
+    }
+
+    /**
+     * Corners lift while the next layers go on. The nozzle keeps to its flat layers and squashes
+     * the plastic thinner where the part has come up, so the bottom curls and the top stays level.
+     */
+    bendTo(z) {
+        const from = this.bentTo;
+        if (from !== null && z <= from) return;
+        this.bentTo = z;
+        const { warps } = this.failures;
+        if (from === null || !warps.length || from >= WARP_HEIGHT) return;
+        const steps = warps.map(w => ({ w, by: w.lift * (Math.min(WARP_HEIGHT, w.top, z) - Math.min(WARP_HEIGHT, w.top, from)) / WARP_HEIGHT }));
+        const rise = (x, y) => {
+            for (const { w, by } of steps) {
+                const dx = x - w.x, dy = y - w.y;
+                if (Math.abs(dx * w.ux + dy * w.uy) > w.halfLong || Math.abs(dy * w.ux - dx * w.uy) > w.halfShort) continue;
+                return by * Math.min(1, (dx * dx + dy * dy) / (w.far * w.far));
+            }
+            return 0;
+        };
+        for (const segment of this.allPathSegments) for (const p of segment) p.y += rise(p.x, p.z);
+        for (const mesh of this.frozenMeshes) {
+            const at = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+            for (let i = 0; i < at.length; i += 3) at[i + 1] += rise(at[i], at[i + 2]);
+            mesh.setVerticesData(BABYLON.VertexBuffer.PositionKind, at, false);
+        }
+    }
+
+    /** A part has come off the plate: it gets a mesh of its own, and tips over. */
+    partFalls({ members, tip }) {
+        this.settleFalling();
+        const gone = [], kept = [];
+        for (const segment of this.allPathSegments) {
+            if (!members[segment.index]) { kept.push(segment); continue; }
+            for (const p of segment) {
+                const q = tipPoint(tip, p.x, p.z, p.y);
+                p.set(q.x, q.z, q.y);
+            }
+            gone.push(segment);
+        }
+        if (this.isQuickPrinting) return;
+        for (const mesh of this.frozenMeshes) mesh.dispose();
+        const still = this.meshOf(kept), mesh = this.meshOf(gone);
+        this.frozenMeshes = still ? [still] : [];
+        if (!mesh) return;
+        // Built lying down and swung up to where it stood. Falling is that swing let go.
+        mesh.unfreezeWorldMatrix();
+        this.falling = { mesh, tip, time: 0 };
+        this.poseFalling(0);
+    }
+
+    poseFalling(part) {
+        const { mesh, tip } = this.falling;
+        const pivot = new BABYLON.Vector3(tip.px + tip.dx * tip.slide, 0, tip.py + tip.dy * tip.slide);
+        const turn = BABYLON.Quaternion.RotationAxis(new BABYLON.Vector3(tip.dy, 0, -tip.dx), tip.angle * (part - 1));
+        mesh.rotationQuaternion = turn;
+        mesh.position = pivot.subtract(pivot.applyRotationQuaternion(turn));
+        mesh.position.x -= tip.dx * tip.slide * (1 - part);
+        mesh.position.z -= tip.dy * tip.slide * (1 - part);
+        mesh.position.y -= tip.up * (1 - part);
+        mesh.computeWorldMatrix(true);
+    }
+
+    moveFalling(dt) {
+        if (!this.falling) return;
+        this.falling.time += dt;
+        const t = this.falling.time / 0.9;
+        if (t < 1) this.poseFalling(t * t);
+        else this.settleFalling();
+    }
+
+    /** Lying where it fell, it is print like any other. */
+    settleFalling() {
+        if (!this.falling) return;
+        const { mesh } = this.falling;
+        this.poseFalling(1);
+        mesh.freezeWorldMatrix();
+        this.falling = null;
+        this.frozenMeshes.push(mesh);
     }
 
     takeSegment() {
         const copy = [...this.currentSegment];
         copy.inside = this.currentSegment.inside;
-        copy.layer = this.currentSegment.layer;
+        for (const key of ['layer', 'loose', 'index', 'height']) copy[key] = this.currentSegment[key];
+        this.drawing = null;
         return copy;
     }
 
     /** What a tube needs to be hidden later: its height and how much of the mesh it is. */
     tubeRecord(tube, segment) {
-        return { spans: [[segment[0].y, tube.getTotalIndices()]] };
+        return { spans: [[segment.height, tube.getTotalIndices()]] };
     }
 
     makePlastic(name, color) {
@@ -998,6 +1139,7 @@ class PrinterSimulator {
      */
     cutAt(layers) {
         if (layers === this.cut) return;
+        this.settleFalling();
         const opening = this.cut === null && layers !== null;
         this.cut = layers;
         const top = layers === null ? Infinity : (this.layerTops[layers - 1] || 0) + 1e-3;
@@ -1206,7 +1348,17 @@ class PrinterSimulator {
 
         // Pause rendering so the model doesn't visibly build up layer by layer
         this.engine.stopRenderLoop();
+        const merged = this.meshOf(segments);
+        if (merged) this.frozenMeshes.push(merged);
 
+        // Resume rendering — model appears all at once
+        this.startRenderLoop();
+
+        if (onComplete) onComplete();
+    }
+
+    /** One mesh of these printed lines, or null when there are none. */
+    meshOf(segments) {
         const radius = this.lineThickness / 2;
         const tubeMeshes = [];
 
@@ -1233,16 +1385,7 @@ class PrinterSimulator {
             }
         }
 
-        // Merge all tubes into a single mesh
-        if (tubeMeshes.length > 0) {
-            const merged = this.mergePlastic(tubeMeshes);
-            if (merged) this.frozenMeshes.push(merged);
-        }
-
-        // Resume rendering — model appears all at once
-        this.startRenderLoop();
-
-        if (onComplete) onComplete();
+        return tubeMeshes.length ? this.mergePlastic(tubeMeshes) : null;
     }
 
     /**
@@ -1616,6 +1759,7 @@ class PrinterSimulator {
         // Process all commands without animation
         this.clearPrint();
         this.currentCommandIndex = 0;
+        this.planPrint();
 
         // Disable mesh updates during quick print
         const originalUpdateCounter = this.updateCounter;
@@ -2633,7 +2777,10 @@ class PrinterSimulator {
      */
     removePrint() {
         this.disablePrintInteraction();
+        this.settleFalling();
         this.cutAt(null);
+        this.met = new Set();
+        this.bentTo = null;
 
         // Dispose all frozen meshes
         this.frozenMeshes.forEach(mesh => {

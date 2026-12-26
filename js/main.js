@@ -38,6 +38,8 @@ document.addEventListener('DOMContentLoaded', () => {
     simulator.onProgress = updateProgress;
     simulator.onComplete = onPrintComplete;
     simulator.onPrintRemoved = onPrintRemoved;
+    simulator.onPlan = planPrintFailures;
+    simulator.onFailure = showFailure;
 
     // Set up click-to-select on canvas
     canvas.addEventListener('click', handleCanvasClick);
@@ -76,6 +78,32 @@ async function loadStarter() {
         showStarterHint(true);
     } catch (e) {
         console.warn('Starter model not loaded:', e);
+    }
+}
+
+const TEST_PARTS = {
+    bridge: { name: 'Bridge', note: 'A 50 mm gap between two legs. What holds up the middle while it prints?' },
+    pencil: { name: 'Pencil', note: '80 mm tall on a foot 5 mm wide. Will it stay on the plate?' },
+    bar: { name: 'Long bar', note: '120 mm long. Try it in PLA, then in ABS.' }
+};
+
+async function loadTestPart(id) {
+    const part = TEST_PARTS[id];
+    try {
+        const res = await fetch(`samples/${id}.stl`);
+        if (!res.ok) throw new Error(res.status);
+        const text = await res.text();
+        clearStarter();
+        // One test part at a time; anything else on the plate stays
+        const names = Object.values(TEST_PARTS).map(p => p.name);
+        loadedModels.filter(m => names.includes(m.name)).forEach(m => removeModel(m.id, true));
+        const model = await loadSTLFromTextCore(text, part.name);
+        if (!model) return;
+        selectModel(model.id);
+        markDirty();
+        showToast(part.note, 'info', 6000);
+    } catch (e) {
+        showToast('That part did not load. Check your connection and try again.', 'error', 4000);
     }
 }
 
@@ -247,7 +275,7 @@ function setupEventListeners() {
     });
     initPrinterPicker();
     document.getElementById('show-overhangs').addEventListener('change', (e) => simulator.setOverhangsVisible(e.target.checked));
-    document.getElementById('dock-supports').addEventListener('change', () => markDirty());
+    ['dock-supports', 'dock-brim', 'print-failures'].forEach(id => document.getElementById(id).addEventListener('change', () => markDirty()));
     document.getElementById('show-bed').addEventListener('change', (e) => {
         simulator.toggleBuildPlate(e.target.checked);
     });
@@ -481,6 +509,7 @@ function stopPlayingForStep() {
 function stepForward() {
     if (!simulator.commands || simulator.currentCommandIndex >= simulator.commands.length) return;
     stopPlayingForStep();
+    simulator.planPrint();
     let i = simulator.currentCommandIndex;
     const target = Math.max(1, layerOf(i));
     while (i < simulator.commands.length && layerOf(i) <= target) {
@@ -984,6 +1013,7 @@ async function sliceSTL() {
         tempSlicer.topBottomLayers = topBottomLayers;
         tempSlicer.nozzleDiameter = nozzleDiameter;
         tempSlicer.supportMode = (document.getElementById('dock-supports') || {}).value || 'none';
+        tempSlicer.brimWidth = document.getElementById('dock-brim').checked ? BRIM_WIDTH : 0;
 
         // Slice combined mesh
         console.log('Slicing combined mesh...');
@@ -1370,12 +1400,14 @@ M140 S0 ; Turn off bed
 const OVERHANG_REACH = 0.25;
 function findOverhangs(gcodeText) {
     const layers = [];
-    let layer = null, loop = null;
+    let layer = null, loop = null, brim = false;
     for (const raw of gcodeText.split('\n')) {
         const line = raw.trim();
         const head = line.match(/^; Layer \d+ \(Z=([\d.]+)\)/);
         if (head) { layer = { z: parseFloat(head[1]), loops: [], walls: true }; layers.push(layer); loop = null; continue; }
-        if (!layer || !layer.walls) continue;
+        if (line.startsWith('; Brim')) { brim = true; continue; }
+        if (line.startsWith('; Walls')) { brim = false; loop = null; continue; }
+        if (!layer || !layer.walls || brim) continue;
         if (line.startsWith('; S')) { layer.walls = false; continue; }
         const x = line.match(/X(-?[\d.]+)/), y = line.match(/Y(-?[\d.]+)/);
         if (!x || !y) continue;
@@ -1438,6 +1470,58 @@ function findOverhangs(gcodeText) {
     return out;
 }
 
+// ---- Print failures (js/PrintFailures.js works them out) ----
+
+const BRIM_WIDTH = 5;
+let printedUnder = null;     // plastic and printer the print on the plate was made with, null when failures were off
+let restoreUnder;            // the same, from a save that is being reopened
+
+function planPrintFailures(commands) {
+    clearFailures();
+    printedUnder = restoringPrint ? restoreUnder || null
+        : document.getElementById('print-failures').checked && !learningMode
+            ? { plastic: document.getElementById('dock-filament-type').value, enclosed: printerStyle === 'cube' } : null;
+    return printedUnder && planFailures(commands, printedUnder);
+}
+
+function millimeters(v) {
+    return `${v < 10 ? v.toFixed(1) : Math.round(v)} mm`;
+}
+
+function failureText(f) {
+    const at = `<strong>Layer ${f.layer}.</strong>`;
+    if (f.kind === 'bridge') return `${at} A ${Math.round(f.size)} mm bridge sagged about ${millimeters(f.drop)}. The longer the gap, the more it sags. Turn on Supports and slice again.`;
+    if (f.kind === 'air') return `${at} Part of the model started in mid air, so its first lines fell. Turn on Supports and slice again.`;
+    if (f.kind === 'edge') {
+        return f.drop < 3 ? `${at} An edge with too little under it drooped about ${millimeters(f.drop)}. Turn on Supports and slice again, or turn the model.`
+            : `${at} An edge had nothing under it, and its plastic fell. Turn on Supports and slice again, or turn the model.`;
+    }
+    if (f.kind === 'warp') {
+        const fixes = [!f.brim && 'add a Brim', !f.enclosed && 'use the Enclosed printer, which keeps the air warm', 'print it in PLA'].filter(Boolean);
+        return `${at} The corners lifted about ${millimeters(f.lift)}. ABS shrinks as it cools, and a part ${Math.round(f.length)} mm long pulls hard. To fix it, ${fixes.join(', or ')}.`;
+    }
+    const why = f.struck ? 'The nozzle hit a drooping edge and knocked the part loose.'
+        : `The part broke loose: it was ${Math.round(f.z)} mm tall on a foot only ${millimeters(f.width)} wide.`;
+    const fix = f.struck ? 'Turn on Supports and slice again.' : f.brim ? 'Lay the part down, or give it a wider foot.' : 'Add a Brim and slice again, or lay the part down.';
+    return `${at} ${why} The printer cannot tell, so it keeps going and makes spaghetti. ${fix}`;
+}
+
+function showFailure(f) {
+    const text = failureText(f), list = document.getElementById('failure-list');
+    // Two parts can fail the same way
+    if ([...list.children].some(li => li.innerHTML === text)) return;
+    const li = document.createElement('li');
+    li.innerHTML = text;
+    list.appendChild(li);
+    document.getElementById('failure-card').hidden = false;
+    showStarterHint(false);
+}
+
+function clearFailures() {
+    document.getElementById('failure-list').innerHTML = '';
+    document.getElementById('failure-card').hidden = true;
+}
+
 // A highlight that stands apart from the filament: blue, or pink on a blue print.
 function overhangColor() {
     const hex = (document.getElementById('filament-color') || {}).value || '#ff6b35';
@@ -1460,6 +1544,7 @@ function loadGCode(gcodeText) {
     }
 
     simulator.loadCommands(commands);
+    clearFailures();
     setEstimate(parser.estimate());
     const overhangs = findOverhangs(gcodeText);
     simulator.setOverhangs(overhangs, overhangColor().hex);
@@ -1595,6 +1680,8 @@ function playSimulation() {
     }
 
     simulator.setSpeed(sliderSpeed());
+    // Print on a finished print makes it again, maybe with other settings
+    if (simulator.currentCommandIndex >= simulator.commands.length) resetSimulation();
     const playBtn = document.getElementById('play-btn');
     const quickPrintEl = document.getElementById('quick-print');
     const quickPrintMode = quickPrintEl ? quickPrintEl.checked : false;
@@ -1671,6 +1758,7 @@ function resetHUD() {
  */
 function resetSimulation() {
     simulator.reset();
+    clearFailures();
     isPrintComplete = false; // Reset print completion state
 
     const playBtn = document.getElementById('play-btn');
@@ -1740,7 +1828,11 @@ function onPrintComplete() {
     if (!restoringPrint) markUnsavedChanges();
 
     // Show completion toast
-    if (!restoringPrint) showToast('Print simulation complete!', 'success', 3000);
+    if (!restoringPrint) {
+        const wrong = simulator.failures && simulator.failures.events.length + simulator.failures.warps.length;
+        if (wrong) showToast('Print finished, but not as planned. The list says why.', 'info', 5000);
+        else showToast(simulator.failures ? 'Print finished, and nothing went wrong.' : 'Print simulation complete!', 'success', 3000);
+    }
     const learnPlay = document.getElementById('learn-play-btn');
     if (learnPlay) learnPlay.textContent = '\u25B6 Play';
 
@@ -1755,6 +1847,7 @@ function onPrintComplete() {
  */
 function onPrintRemoved() {
     isPrintComplete = false;
+    clearFailures();
     resetHUD();
     showModels();
     showToast('Print removed from bed', 'info', 2000);
@@ -2966,6 +3059,8 @@ function serializeProjectData() {
             topBottomLayers: parseInt(getElementValue('dock-shell-layers', 'learn-shell-layers', '3')),
             filamentType: getElementValue('dock-filament-type', 'filament-type', 'pla'),
             supports: getElementValue('dock-supports', 'dock-supports', 'none'),
+            brim: document.getElementById('dock-brim').checked,
+            printFailures: document.getElementById('print-failures').checked,
             printer: printerStyle,
             filamentColor: getElementValue('filament-color', 'learn-filament-color', '#FF6600'),
             lineThickness: 1.0, // Fixed value - not exposed in simple UI
@@ -2982,6 +3077,7 @@ function serializeProjectData() {
         // Save print state - allows restoring printed models without re-simulating
         printState: {
             printComplete: isPrintComplete,
+            failures: printedUnder,
             gcode: currentGCode || null  // Save G-code for quick restoration
         }
     };
@@ -3071,6 +3167,8 @@ function loadProjectData(data) {
         setElementText('dock-line-thickness-value', settings.nozzleDiameter);
     }
     setElementValue('dock-supports', settings.supports || 'none');
+    document.getElementById('dock-brim').checked = !!settings.brim;
+    document.getElementById('print-failures').checked = !!settings.printFailures;
     setPrinter(settings.printer);
     if (settings.infillPattern) {
         setElementValue('dock-infill-pattern', settings.infillPattern);
@@ -3151,6 +3249,7 @@ function loadProjectData(data) {
         console.log('Restoring completed print from saved G-code...');
         isPrintComplete = true;
         restoringPrint = true;
+        restoreUnder = data.printState.failures;
 
         // Wait for scene to be ready, then restore the print using quick print
         setTimeout(() => {
