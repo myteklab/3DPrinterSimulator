@@ -319,8 +319,10 @@ class PrinterSimulator {
     /** New canvas size. The whole printer stays in frame unless the student has zoomed. */
     refit() {
         this.engine.resize();
-        if (this.viewMode !== 'printer' || this._viewMove || Math.abs(this.camera.radius - this._fitted) > 1) return;
-        this.camera.radius = this.viewFor('printer').radius;
+        if (this.viewMode === 'printer' && !this._viewMove && Math.abs(this.camera.radius - this._fitted) <= 1) {
+            this.camera.radius = this.viewFor('printer').radius;
+        }
+        this.scene.render(); // resizing wipes the canvas, which showed black until the next frame
     }
 
     /** Paused: the head moves off the print, as a real one does, so that it can be seen. */

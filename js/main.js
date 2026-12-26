@@ -1048,7 +1048,7 @@ async function sliceSTL() {
         console.log(`Slicing complete! Generated ${layers.length} layers from ${loadedModels.length} model(s)`);
 
         // The model stays on show after Slice (it vanished until Print before); the print hides it
-        setGhosts(true, false);
+        setGhosts(true, true);
 
         // Detach gizmos during print
         if (gizmoManager) {
@@ -1636,15 +1636,34 @@ function playSimulation() {
     }
 }
 
+function pausePrint() {
+    simulator.stepAside();
+    document.getElementById('hud-status').textContent = 'Paused';
+}
+
 /**
  * Pause simulation
  */
 function pauseSimulation() {
-    simulator.stepAside();
+    pausePrint();
     const playBtn = document.getElementById('play-btn');
     playBtn.disabled = false;
     playBtn.innerHTML = '▶ Print';
     document.getElementById('pause-btn').disabled = true;
+}
+
+function resetHUD() {
+    updateHUD({
+        layer: 0,
+        totalLayers: simulator.totalLayers || 0,
+        line: 0,
+        totalLines: simulator.totalLines || 0,
+        x: 0, y: 0, z: 0,
+        extruding: false,
+        temp: simulator.currentHotendTemp || 0,
+        bedTemp: simulator.currentBedTemp || 0,
+        percent: 0
+    });
 }
 
 /**
@@ -1662,18 +1681,7 @@ function resetSimulation() {
     const pauseBtn = document.getElementById('pause-btn');
     if (pauseBtn) pauseBtn.disabled = true;
 
-    // Reset HUD display
-    updateHUD({
-        layer: 0,
-        totalLayers: simulator.totalLayers || 0,
-        line: 0,
-        totalLines: simulator.totalLines || 0,
-        x: 0, y: 0, z: 0,
-        extruding: false,
-        temp: simulator.currentHotendTemp || 0,
-        bedTemp: simulator.currentBedTemp || 0,
-        percent: 0
-    });
+    resetHUD();
 
     showModels();
 }
@@ -1747,6 +1755,7 @@ function onPrintComplete() {
  */
 function onPrintRemoved() {
     isPrintComplete = false;
+    resetHUD();
     showModels();
     showToast('Print removed from bed', 'info', 2000);
 }
@@ -2417,6 +2426,8 @@ function removeModel(modelId, quiet) {
 
     // Dispose preview mesh
     if (model.previewMesh) {
+        // Handles left on a deleted mesh stay on show and move nothing
+        if (gizmoManager && gizmoManager.attachedMesh === model.previewMesh) gizmoManager.attachToMesh(null);
         model.previewMesh.dispose();
     }
 
@@ -2604,6 +2615,8 @@ function initializeGizmos() {
 
     // Create gizmo manager
     gizmoManager = new BABYLON.GizmoManager(simulator.scene);
+    // selectModel decides. Left on, any click hands them out, and a finished print slid off across the plate.
+    gizmoManager.usePointerToAttachGizmos = false;
 
     // Only enable position gizmo by default (others disabled)
     gizmoManager.positionGizmoEnabled = true;
@@ -2661,6 +2674,7 @@ function restoreTransform(model, { position, rotation, scale }) {
     mesh.rotation = new BABYLON.Vector3(rad(rotation.x), rad(rotation.y), rad(rotation.z));
     mesh.scaling = new BABYLON.Vector3(scale.x, scale.y, scale.z);
     if (lowestPoint(mesh) < -0.1) settleModel(model);
+    selectModel(model.id);
     showModels();
 }
 
@@ -3363,7 +3377,7 @@ function playLearningMode() {
 
     // Toggle play/pause
     if (simulator.isPlaying) {
-        simulator.stepAside();
+        pausePrint();
         playBtn.textContent = '▶ Play';
     } else {
         playBtn.textContent = '\u275A\u275A Pause';

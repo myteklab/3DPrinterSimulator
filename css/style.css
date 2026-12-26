@@ -2009,6 +2009,7 @@ details.link-loader[open] > summary { margin-bottom: 6px; }
 
 /* Too narrow to lay cards over the picture: they go under it, and the status box shows the essentials. */
 @media (max-width: 640px) {
+    .toolbar-group.grow { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; }
     #view-bar { position: static; padding: 6px 8px; gap: 6px; background: var(--panel); }
     #view-bar .view-card { padding: 4px 8px; }
     #cut-slider { width: 150px; }
