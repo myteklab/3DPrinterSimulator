@@ -970,6 +970,7 @@ async function sliceSTL() {
         if (minZ > 0.1) {
             const proceed = confirm(`Warning: Model is floating ${minZ.toFixed(2)}mm above build plate.\n\nThis will waste filament printing air. Continue anyway?`);
             if (!proceed) {
+                hideToast();
                 updateSliceButton(false, 'Slice');
                 return;
             }
