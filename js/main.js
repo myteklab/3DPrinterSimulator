@@ -102,9 +102,14 @@ function pickFilamentColor(hex) {
 /**
  * Show status toast notification
  */
-function showToast(message, type = 'info', duration = 0) {
+let toastTimer = null;
+
+// Only a 'loading' toast waits to be replaced or hidden; the rest leave on their own.
+function showToast(message, type = 'info', duration = type === 'loading' ? 0 : 4000) {
     const toast = document.getElementById('status-toast');
     if (!toast) return;
+    // The last toast's timer would take this one down early
+    clearTimeout(toastTimer);
 
     // Set content with optional spinner
     if (type === 'loading') {
@@ -120,7 +125,7 @@ function showToast(message, type = 'info', duration = 0) {
 
     // Auto-hide if duration specified
     if (duration > 0) {
-        setTimeout(() => {
+        toastTimer = setTimeout(() => {
             toast.classList.add('hidden');
         }, duration);
     }
@@ -1023,7 +1028,8 @@ async function sliceSTL() {
         console.log('Generating G-code with per-model top/bottom layers...');
         const gcodeText = tempSlicer.generateGCodeWithSequences(layers, infillPattern, infillDensity, mergedSequences);
 
-        // Load into simulator
+        // Before loadGCode, whose overhang note takes its place when there is one
+        showToast(`Sliced into ${layers.length} layers. Press Print.`, 'success', 3000);
         loadGCode(gcodeText);
 
         updateSliceButton(false, 'Sliced');
@@ -1931,7 +1937,7 @@ async function exportToAssets(format) {
         }
 
         // Upload to MyTekOS assets
-        showToast('Uploading to files...', 'info');
+        showToast('Uploading to files...', 'loading');
         await uploadToAssets(fileData, filename, mimeType);
 
     } catch (error) {
@@ -2134,7 +2140,7 @@ async function openPreview() {
     }
 
     try {
-        showToast('Generating preview link...', 'info');
+        showToast('Generating preview link...', 'loading');
 
         // First, save the current state to ensure project data is up-to-date
         await saveProject();
