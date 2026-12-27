@@ -59,6 +59,10 @@ class PrinterSound {
         const data = this.noise.getChannelData(0);
         for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
         this.fans = { hot: this.fan(1500), part: this.fan(700) };
+
+        const knock = clatterSamples(ctx.sampleRate);
+        this.knock = ctx.createBuffer(1, knock.length, ctx.sampleRate);
+        this.knock.getChannelData(0).set(knock);
     }
 
     fan(pitch) {
@@ -145,21 +149,35 @@ class PrinterSound {
     /** A part landing on the plate: light, hollow plastic. */
     clatter() {
         if (!this.on || !this.ctx) return;
-        const { ctx } = this;
-        for (const [after, loud] of [[0, 2.6], [0.09, 1], [0.15, 0.4]]) {
-            const hit = ctx.createBufferSource(), band = ctx.createBiquadFilter(), gain = ctx.createGain();
-            const at = ctx.currentTime + after;
-            hit.buffer = this.noise;
-            band.type = 'bandpass';
-            band.frequency.value = 850;
-            band.Q.value = 3;
-            gain.gain.setValueAtTime(loud, at);
-            gain.gain.exponentialRampToValueAtTime(0.001, at + 0.07);
-            hit.connect(band).connect(gain).connect(ctx.destination); // past the limiter, which held it down to the hum
-            hit.start(at);
-            hit.stop(at + 0.1);
+        const hit = this.ctx.createBufferSource();
+        hit.buffer = this.knock;
+        hit.connect(this.ctx.destination); // past the limiter, which held it down to the hum
+        hit.start();
+    }
+}
+
+/**
+ * Three knocks, each quieter: noise through a narrow band at 850 Hz, dying away. Worked out here and
+ * not with audio nodes so that its peak can be set, and from the same noise every time: left to
+ * chance, some visits were three times as loud as others.
+ */
+function clatterSamples(rate, peak = 0.45) {
+    const out = new Float32Array(Math.ceil(rate * 0.25));
+    let seed = 1;
+    const noise = () => (seed = seed * 16807 % 2147483647) / 1073741823.5 - 1;
+    const turn = 2 * Math.PI * 850 / rate, a = Math.sin(turn) / 6;
+    for (const [after, loud] of [[0, 1], [0.09, 0.4], [0.15, 0.16]]) {
+        const start = Math.round(after * rate), length = Math.round(0.1 * rate);
+        let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        for (let i = 0; i < length; i++) {
+            const x = noise();
+            const y = (a * (x - x2) + 2 * Math.cos(turn) * y1 - (1 - a) * y2) / (1 + a);
+            x2 = x1; x1 = x; y2 = y1; y1 = y;
+            out[start + i] += y * loud * Math.exp(-i / rate * 90) * Math.min(1, i / rate * 1000); // the first millisecond fades in, or it clicks
         }
     }
+    const top = out.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+    return out.map(v => v / top * peak);
 }
 
 /** How fast each belt runs during a move, in mm a second. */
