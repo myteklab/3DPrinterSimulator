@@ -296,7 +296,7 @@ class PrinterBody {
      * Camera distance that gets the whole machine in the window. bottom is the share of the
      * height taken by the buttons laid over the view.
      */
-    fitRadius(view, fov, aspect, bottom) {
+    fitRadius(view, fov, aspect) {
         const { alpha, beta } = view;
         const back = new BABYLON.Vector3(Math.cos(alpha) * Math.sin(beta), Math.cos(beta), Math.sin(alpha) * Math.sin(beta));
         const right = BABYLON.Vector3.Cross(back, BABYLON.Vector3.Up()).normalize();
@@ -311,7 +311,7 @@ class PrinterBody {
                 const p = corner.subtract(origin);
                 const y = BABYLON.Vector3.Dot(p, up);
                 const wide = Math.abs(BABYLON.Vector3.Dot(p, right)) / (t * aspect);
-                const tall = y > 0 ? y / t : -y / (t * (1 - 2 * bottom));
+                const tall = Math.abs(y) / t;
                 radius = Math.max(radius, BABYLON.Vector3.Dot(p, back) + Math.max(wide, tall));
             }
         }

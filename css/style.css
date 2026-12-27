@@ -1977,19 +1977,19 @@ details.link-loader[open] > summary { margin-bottom: 6px; }
 #printer-styles button:hover { color: #fff; }
 #printer-styles button.active { border-color: var(--accent); background: rgba(77, 141, 255, 0.16); color: #fff; }
 
+/* Under the picture, not over it: laid on top, the cards hid the foot of the printer, and in a
+   narrow window the whole print. */
 #view-bar {
-    position: absolute;
-    left: 14px;
-    right: 14px;
-    bottom: 14px;
-    z-index: 90;
+    flex-shrink: 0;
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-end;
+    align-items: center;
+    align-content: center;
     gap: 8px;
-    pointer-events: none; /* the gaps between the cards still turn the view */
+    min-height: 62px; /* as tall as Look inside, so the picture keeps its size when that appears */
+    padding: 6px 12px;
+    background: var(--panel);
 }
-#view-bar > * { pointer-events: auto; }
 .view-card {
     padding: 7px 11px;
     background: var(--field);
@@ -2010,7 +2010,9 @@ details.link-loader[open] > summary { margin-bottom: 6px; }
 #sound-btn { min-width: 76px; }
 #sound-btn[aria-pressed="true"] { border-color: var(--accent); background: rgba(77, 141, 255, 0.16); }
 #lapse-btn { min-width: 84px; }
-#lapse-text { font-variant-numeric: tabular-nums; }
+/* As wide as the longest thing it will say, or the cards move while the layers count up. */
+#lapse-text { display: inline-grid; min-width: 165px; font-variant-numeric: tabular-nums; }
+#lapse-text::after { content: attr(data-widest); height: 0; overflow: hidden; visibility: hidden; }
 #lapse-save {
     margin-left: 6px;
     padding: 3px 9px;
@@ -2061,9 +2063,8 @@ details.link-loader[open] > summary { margin-bottom: 6px; }
     .starter-hint, #failure-card { width: calc(100% - 182px); }
 }
 
-/* Too narrow to lay cards over the picture: they go under it. */
-@media (max-width: 640px) {
-    #view-bar { position: static; padding: 6px 8px; gap: 6px; background: var(--panel); }
+@media (max-width: 900px) {
+    #view-bar { padding: 6px 8px; gap: 6px; }
     #view-bar .view-card { padding: 4px 8px; }
     #cut-slider { width: 150px; }
 }

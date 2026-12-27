@@ -329,10 +329,8 @@ class PrinterSimulator {
         const v = this.body.style.view;
         if (mode === 'printer') {
             const view = { alpha: v.alpha, beta: v.beta, target: new BABYLON.Vector3(...v.target) };
-            const bar = document.getElementById('view-bar');
             const height = this.engine.getRenderHeight() || 1;
-            const covered = bar && getComputedStyle(bar).position === 'absolute' ? Math.min(0.3, 60 / (this.canvas.clientHeight || height)) : 0;
-            view.radius = Math.max(v.radius, this.body.fitRadius(view, this.camera.fov, this.engine.getRenderWidth() / height, covered));
+            view.radius = Math.max(v.radius, this.body.fitRadius(view, this.camera.fov, this.engine.getRenderWidth() / height));
             this._fitted = view.radius;
             return view;
         }

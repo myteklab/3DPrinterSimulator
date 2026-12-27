@@ -12,10 +12,14 @@ function initTimeLapse() {
     document.getElementById('lapse-save').addEventListener('click', recordTimeLapse);
     simulator.onLapse = showLapse;
     // Frames stop in a hidden tab, so the video would hold one picture until it came back
+    let left = false;
     document.addEventListener('visibilitychange', () => {
         if (document.hidden && timeLapse.recorder) {
             simulator.stopLapse();
-            showToast('The recording stopped because this tab was hidden. Press Save video to try again.', 'info', 6000);
+            left = true;
+        } else if (!document.hidden && left) {
+            left = false; // said on the way back, when there is someone to read it
+            showToast('The recording stopped because you left this tab. Press Save video to try again.', 'info', 6000);
         }
     });
 }
@@ -26,27 +30,22 @@ function lapseSeconds(layers) {
 }
 
 function playTimeLapse() {
-    if (!simulator.startLapse(lapseSeconds(simulator.layerTops.length))) return false;
-    document.getElementById('lapse-save').hidden = !videoType();
-    return true;
+    return simulator.startLapse(lapseSeconds(simulator.layerTops.length));
 }
 
 /** From the simulator: the layer on show, or null once it is over. done is false if it was cut short. */
 function showLapse(layer, done) {
     const button = document.getElementById('lapse-btn'), text = document.getElementById('lapse-text');
-    const card = document.getElementById('lapse-card');
     const recording = !!timeLapse.recorder;
     if (layer !== null) {
         button.textContent = 'Stop';
-        card.hidden = false;
         document.getElementById('lapse-save').disabled = recording;
         text.textContent = `${recording ? 'Recording. ' : ''}Layer ${layer} of ${simulator.layerTops.length}`;
         return;
     }
     button.textContent = 'Time-lapse';
     document.getElementById('lapse-save').disabled = false;
-    card.hidden = !simulator.isFinished();
-    text.textContent = lapseSummary();
+    offerTimeLapse();
     if (recording) {
         timeLapse.cancelled = !done;
         timeLapse.recorder.stop();
@@ -64,7 +63,14 @@ function offerTimeLapse() {
     const button = document.getElementById('lapse-btn');
     button.disabled = !ready;
     button.title = ready ? 'Watch the whole print again in a few seconds, one picture for each layer' : 'Finish a print first';
-    if (!ready) document.getElementById('lapse-card').hidden = true;
+    // The card comes with the finished print and stays, so that pressing Time-lapse moves nothing
+    const card = document.getElementById('lapse-card'), text = document.getElementById('lapse-text');
+    if (ready && card.hidden) document.getElementById('lapse-save').hidden = !videoType();
+    card.hidden = !ready;
+    if (!ready) return;
+    const summary = lapseSummary();
+    text.dataset.widest = summary;
+    if (!simulator.lapse && text.textContent !== summary) text.textContent = summary;
 }
 
 function videoType() {

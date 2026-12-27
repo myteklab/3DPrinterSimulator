@@ -146,7 +146,7 @@ class PrinterSound {
     clatter() {
         if (!this.on || !this.ctx) return;
         const { ctx } = this;
-        for (const [after, loud] of [[0, 0.5], [0.09, 0.2], [0.15, 0.08]]) {
+        for (const [after, loud] of [[0, 1.3], [0.09, 0.5], [0.15, 0.2]]) {
             const hit = ctx.createBufferSource(), band = ctx.createBiquadFilter(), gain = ctx.createGain();
             const at = ctx.currentTime + after;
             hit.buffer = this.noise;
@@ -155,7 +155,7 @@ class PrinterSound {
             band.Q.value = 3;
             gain.gain.setValueAtTime(loud, at);
             gain.gain.exponentialRampToValueAtTime(0.001, at + 0.07);
-            hit.connect(band).connect(gain).connect(this.box);
+            hit.connect(band).connect(gain).connect(ctx.destination); // past the limiter, which held it down to the hum
             hit.start(at);
             hit.stop(at + 0.1);
         }
