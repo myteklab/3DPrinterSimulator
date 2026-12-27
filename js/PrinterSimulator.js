@@ -15,6 +15,7 @@ class PrinterSimulator {
         this.pathLines = [];
         this.commands = [];
         this.currentCommandIndex = 0;
+        this.lapse = null;     // the time-lapse on show
         this.failures = null;  // what goes wrong in this print, or null for a perfect printer
         this.falling = null;
         this.isPlaying = false;
@@ -182,6 +183,7 @@ class PrinterSimulator {
      * Swap the machine around the plate. The print, the models and a running job stay as they are.
      */
     setPrinterStyle(id) {
+        this.stopLapse();
         const old = this.body;
         const body = new PrinterBody(this.scene, id, this.filamentColor);
         if (old) {
@@ -253,16 +255,18 @@ class PrinterSimulator {
         // Models are added, dragged and resized in many places; looking twice a second is
         // simpler than having each of them tell the head to make room.
         this._parkCheck = (this._parkCheck || 0) + dt;
-        if (this.parked && this._parkCheck > 0.5) {
+        if (this.parked && !this.lapse && this._parkCheck > 0.5) {
             this._parkCheck = 0;
             this.parkHead(this.presenting);
         }
+        this.moveLapse(dt);
         this.body.smooth = this.isPlaying ? Math.min(1, Math.max(0, (this.speed - 2) / 6)) * 0.3 : 0;
         this.body.step(dt, this.isPlaying);
         this.hangStrand(dt);
         this.glowHead(dt);
         this.updateView(dt);
         this.moveFalling(dt);
+        if (this.onFrame) this.onFrame();
 
         this._screenCheck = (this._screenCheck || 0) + dt;
         if (this._screenCheck > 0.25) {
@@ -504,6 +508,7 @@ class PrinterSimulator {
      * Clear all printed geometry
      */
     clearPrint() {
+        this.stopLapse();
         // Clean up print interaction if active
         this.disablePrintInteraction();
         this.settleFalling();
@@ -1034,21 +1039,24 @@ class PrinterSimulator {
         const { warps } = this.failures;
         if (from === null || !warps.length || from >= WARP_HEIGHT) return;
         const steps = warps.map(w => ({ w, by: w.lift * (Math.min(WARP_HEIGHT, w.top, z) - Math.min(WARP_HEIGHT, w.top, from)) / WARP_HEIGHT }));
-        const rise = (x, y) => {
-            for (const { w, by } of steps) {
-                const dx = x - w.x, dy = y - w.y;
-                if (Math.abs(dx * w.ux + dy * w.uy) > w.halfLong || Math.abs(dy * w.ux - dx * w.uy) > w.halfShort) continue;
-                const peeled = Math.min(1, Math.hypot(dx, dy) / w.far) - STUCK;
-                return peeled <= 0 ? 0 : by * (peeled / (1 - STUCK)) ** 2;
-            }
-            return 0;
-        };
+        const rise = (x, y) => this.peel(steps, x, y);
         for (const segment of this.allPathSegments) for (const p of segment) p.y += rise(p.x, p.z);
         for (const mesh of this.frozenMeshes) {
             const at = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
             for (let i = 0; i < at.length; i += 3) at[i + 1] += rise(at[i], at[i + 2]);
             mesh.setVerticesData(BABYLON.VertexBuffer.PositionKind, at, false);
         }
+    }
+
+    /** How far a lift of `by` at the ends of a warped part raises the plastic at x, y. */
+    peel(steps, x, y) {
+        for (const { w, by } of steps) {
+            const dx = x - w.x, dy = y - w.y;
+            if (Math.abs(dx * w.ux + dy * w.uy) > w.halfLong || Math.abs(dy * w.ux - dx * w.uy) > w.halfShort) continue;
+            const peeled = Math.min(1, Math.hypot(dx, dy) / w.far) - STUCK;
+            return peeled <= 0 ? 0 : by * (peeled / (1 - STUCK)) ** 2;
+        }
+        return 0;
     }
 
     /** A part has come off the plate: it gets a mesh of its own, and tips over. */
@@ -1079,8 +1087,7 @@ class PrinterSimulator {
         this.poseFalling(0);
     }
 
-    poseFalling(part) {
-        const { mesh, tip } = this.falling;
+    poseFalling(part, { mesh, tip } = this.falling) {
         const pivot = new BABYLON.Vector3(tip.px + tip.dx * tip.slide, 0, tip.py + tip.dy * tip.slide);
         const turn = BABYLON.Quaternion.RotationAxis(new BABYLON.Vector3(tip.dy, 0, -tip.dx), tip.angle * (part - 1));
         mesh.rotationQuaternion = turn;
@@ -1095,8 +1102,9 @@ class PrinterSimulator {
         if (!this.falling) return;
         this.falling.time += dt;
         const t = this.falling.time / 0.6;
-        if (t < 1) this.poseFalling(t * t);
-        else this.settleFalling();
+        if (t < 1) { this.poseFalling(t * t); return; }
+        this.settleFalling();
+        if (this.onLanded) this.onLanded();
     }
 
     /** Lying where it fell, it is print like any other. */
@@ -1209,21 +1217,11 @@ class PrinterSimulator {
 
     /** Look inside: show only the first `layers` layers. null brings it all back. */
     cutAt(layers) {
+        this.stopLapse();
         if (layers === this.cut) return;
         this.settleFalling();
         const opening = this.cut === null && layers !== null;
-        this.cut = layers;
-        const top = layers === null ? Infinity : (this.layerTops[layers - 1] || 0) + 1e-3;
-        for (const mesh of [...this.frozenMeshes, ...this.mergedMeshes]) {
-            if (layers !== null) this.sortByHeight(mesh);
-            let count = 0;
-            for (const [y, n] of mesh.metadata.spans) if (y <= top) count += n;
-            mesh.subMeshes[0].indexCount = count;
-            mesh.isVisible = count > 0;
-        }
-        for (const mesh of this.printedGeometry) mesh.isVisible = mesh.position.y <= top;
-        if (this.lineMesh) this.lineMesh.isVisible = layers === null;
-        this._updateOverhangVisibility();
+        this.showLayers(layers);
         if (opening) {
             // The inside only shows from above.
             const to = this.viewFor('close');
@@ -1236,6 +1234,121 @@ class PrinterSimulator {
             if (this.onViewChange) this.onViewChange('close');
             this.startViewMove(to);
         }
+    }
+
+    showLayers(layers) {
+        this.cut = layers;
+        const top = layers === null ? Infinity : (this.layerTops[layers - 1] || 0) + 1e-3;
+        for (const mesh of [...this.frozenMeshes, ...this.mergedMeshes]) {
+            if (layers !== null) this.sortByHeight(mesh);
+            let count = 0;
+            for (const [y, n] of mesh.metadata.spans) if (y <= top) count += n;
+            mesh.subMeshes[0].indexCount = count;
+            mesh.isVisible = count > 0;
+        }
+        for (const mesh of this.printedGeometry) mesh.isVisible = mesh.position.y <= top;
+        if (this.lineMesh) this.lineMesh.isVisible = layers === null;
+        this._updateOverhangVisibility();
+    }
+
+    isFinished() {
+        return this.commands.length > 0 && this.currentCommandIndex >= this.commands.length
+            && !this.isPlaying && !this.isQuickPrinting && this.layersPrinted() > 1;
+    }
+
+    /**
+     * Plays the finished print again, a picture for each layer. What went wrong goes wrong again
+     * at its own layer: a part that fell stands until then, and corners lift as they did.
+     */
+    startLapse(seconds) {
+        this.stopLapse();
+        if (!this.isFinished()) return false;
+        this.cutAt(null);
+        const { events = [], warps = [] } = this.failures || {};
+        const fell = events.filter(e => e.kind === 'loose');
+        const falls = [];
+        if (fell.length) {
+            // Each part that fell needs a mesh of its own to stand up again
+            const lines = new Map([[null, []], ...fell.map(e => [e, []])]);
+            for (const s of this.allPathSegments) lines.get(fell.find(e => e.members[s.index]) || null).push(s);
+            for (const mesh of this.frozenMeshes) mesh.dispose();
+            this.frozenMeshes = [];
+            for (const [e, segments] of lines) {
+                const mesh = this.meshOf(segments);
+                if (!mesh) continue;
+                this.frozenMeshes.push(mesh);
+                if (!e) continue;
+                mesh.unfreezeWorldMatrix();
+                falls.push({ mesh, tip: e.tip, layer: e.layer });
+            }
+        }
+        const flat = !warps.length ? [] : this.frozenMeshes.filter(m => !falls.some(f => f.mesh === m))
+            .map(mesh => ({ mesh, at: mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind).slice() }));
+        const { park, aside = park } = this.body.style;
+        this.lapse = { seconds, time: 0, layer: 0, falls, flat, warps, aside, all: this.layerTops.length };
+        // The camera goes straight to where the last picture is taken from
+        this.lapseHead(this.lapse.all);
+        this.followPrint();
+        if (this._viewMove) this.jumpToView(this._viewMove.to);
+        this._viewMove = null;
+        this.showLapse(1);
+        return true;
+    }
+
+    /** Beside the print, just above the layer it has finished. */
+    lapseHead(layer) {
+        const { aside } = this.lapse;
+        this.body.aim(aside.x, this.layerTops[layer - 1] + 1, aside.z);
+        this.body.pos.copyFrom(this.body.target);
+        this.body.eased.copyFrom(this.body.target);
+        this.body.place();
+    }
+
+    showLapse(layer) {
+        const lapse = this.lapse;
+        lapse.layer = layer;
+        this.lapseHead(layer);
+        this.showLayers(layer < lapse.all ? layer : null);
+        for (const f of lapse.falls) this.poseFalling(layer < f.layer ? 0 : 1, f);
+        this.liftTo(lapse, this.layerTops[layer - 1]);
+        if (this.onLapse) this.onLapse(layer);
+    }
+
+    /** Takes back the lift that came after height z. */
+    liftTo(lapse, z) {
+        if (!lapse.flat.length || lapse.lifted === Math.min(z, WARP_HEIGHT)) return;
+        lapse.lifted = Math.min(z, WARP_HEIGHT);
+        const steps = lapse.warps.map(w => {
+            const most = Math.min(WARP_HEIGHT, w.top);
+            return { w, by: w.lift * (Math.min(most, z) - most) / WARP_HEIGHT };
+        });
+        for (const { mesh, at } of lapse.flat) {
+            const now = at.slice();
+            for (let i = 0; i < now.length; i += 3) now[i + 1] += this.peel(steps, now[i], now[i + 2]);
+            mesh.setVerticesData(BABYLON.VertexBuffer.PositionKind, now, false);
+        }
+    }
+
+    moveLapse(dt) {
+        const lapse = this.lapse;
+        if (!lapse) return;
+        lapse.time += Math.min(dt, 0.25);
+        const layer = Math.min(lapse.all, 1 + Math.floor(lapse.time / lapse.seconds * lapse.all));
+        if (layer !== lapse.layer) this.showLapse(layer);
+        // Time to look at the finished print, which is also the last thing in a saved video
+        if (lapse.time > lapse.seconds + 1.5) this.stopLapse(true);
+    }
+
+    stopLapse(done = false) {
+        const lapse = this.lapse;
+        if (!lapse) return;
+        this.showLayers(null);
+        for (const f of lapse.falls) { this.poseFalling(1, f); f.mesh.freezeWorldMatrix(); }
+        this.liftTo(lapse, Infinity);
+        this.lapse = null;
+        this.parkHead(true);
+        this.followPrint();
+        if (this.onLapse) this.onLapse(null, done);
     }
 
     addLineSegment(from, to, layer) {
@@ -2848,6 +2961,7 @@ class PrinterSimulator {
      * Remove the printed model from the bed
      */
     removePrint() {
+        this.stopLapse();
         this.disablePrintInteraction();
         this.settleFalling();
         this.strandTo = null;

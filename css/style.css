@@ -2004,6 +2004,26 @@ details.link-loader[open] > summary { margin-bottom: 6px; }
 #print-estimate { margin-left: auto; font-variant-numeric: tabular-nums; }
 #estimate-before { color: var(--text-2); margin-top: 3px; }
 #view-switch button { padding: 6px 12px; }
+#view-bar button.view-card { font: inherit; font-size: 12px; cursor: pointer; }
+#view-bar button.view-card:hover:not(:disabled) { border-color: var(--accent); }
+#view-bar button.view-card:disabled { color: var(--text-2); opacity: 0.6; cursor: default; }
+#sound-btn { min-width: 76px; }
+#sound-btn[aria-pressed="true"] { border-color: var(--accent); background: rgba(77, 141, 255, 0.16); }
+#lapse-btn { min-width: 84px; }
+#lapse-text { font-variant-numeric: tabular-nums; }
+#lapse-save {
+    margin-left: 6px;
+    padding: 3px 9px;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    background: transparent;
+    color: #fff;
+    font: inherit;
+    cursor: pointer;
+}
+#lapse-save:hover:not(:disabled) { border-color: var(--accent); }
+#lapse-save:disabled { opacity: 0.5; cursor: default; }
+#lapse-save[hidden] { display: none; }
 
 /* All of the slicer settings show, on two rows if they need them; Export sat below the edge. */
 #bottom-dock:not([style*="height"]):has(#dock-settings-panel.active) { height: auto; }

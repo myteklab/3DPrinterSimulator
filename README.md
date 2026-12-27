@@ -12,6 +12,7 @@ An interactive 3D printer simulator built with Babylon.js. Learn how FDM 3D prin
 - **Real-time G-code visualization** - Watch the print head move and extrude filament in 3D
 - **Slicer settings** - Adjust layer height, infill pattern/density, quality presets, and filament type
 - **Interactive 3D gizmos** - Drag to move, rotate, and scale models directly in the viewport
+- **Time-lapse and sound** - Watch a finished print again, one picture for each layer, and save it as a video. Motor and fan sounds, off by default
 - **Export** - Save models as STL or GLB files
 - **Help system** - Built-in contextual help explains 3D printing concepts
 
@@ -28,6 +29,8 @@ js/
   main.js              - Application controller
   PrinterSimulator.js  - Babylon.js 3D renderer
   PrinterModels.js     - The printers themselves, and how each one moves
+  PrinterSound.js      - Motors, fans and beeps, made with Web Audio
+  TimeLapse.js         - The time-lapse panel and saving it as a video
   STLSlicer.js         - STL file parser and slicer
   GCodeGenerator.js    - G-code generation from sliced data
   GCodeParser.js       - G-code parsing and interpretation

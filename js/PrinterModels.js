@@ -29,6 +29,7 @@ const PRINTER_STYLES = {
         about: 'The plate never moves. Three pairs of arms slide up and down to carry the head.',
         build: buildDelta,
         park: { x: 0, z: 0 },
+        aside: { x: -78, z: 62 }, // it parks high over the middle, which would hide a time-lapse
         view: { alpha: -1.85, beta: 1.32, radius: 1180, target: [0, 285, 0] }
     },
     arm: {

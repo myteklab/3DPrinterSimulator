@@ -40,6 +40,8 @@ document.addEventListener('DOMContentLoaded', () => {
     simulator.onPrintRemoved = onPrintRemoved;
     simulator.onPlan = planPrintFailures;
     simulator.onFailure = showFailure;
+    initTimeLapse();
+    initSound();
 
     // Set up click-to-select on canvas
     canvas.addEventListener('click', handleCanvasClick);
@@ -2990,8 +2992,36 @@ function markPrinter() {
     document.getElementById('printer-about').textContent = PRINTER_STYLES[printerStyle].about;
 }
 
+const sound = new PrinterSound();
+
+function initSound() {
+    const button = document.getElementById('sound-btn');
+    button.addEventListener('click', () => {
+        if (!sound.turn(!sound.on)) {
+            showToast('This browser cannot make the sounds.', 'info', 4000);
+            return;
+        }
+        button.setAttribute('aria-pressed', sound.on);
+        button.textContent = sound.on ? 'Sound on' : 'Sound off';
+    });
+    simulator.onLanded = () => sound.clatter();
+    simulator.onFrame = () => {
+        const { commands, currentCommandIndex: i, isPlaying, isHeating } = simulator;
+        sound.follow({
+            running: isPlaying || isHeating,
+            printing: isPlaying,
+            finished: commands.length > 0 && i >= commands.length,
+            falling: !!simulator.falling,
+            command: commands[i],
+            style: printerStyle,
+            plastic: document.getElementById('dock-filament-type').value
+        });
+    };
+}
+
 /** The Look inside slider: there while a print stands still, gone while one is running. */
 function showCutaway(layers) {
+    offerTimeLapse();
     const box = document.getElementById('cutaway');
     const slider = document.getElementById('cut-slider');
     box.hidden = layers < 2;

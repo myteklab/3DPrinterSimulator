@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>3D Printer Simulator</title>
-    <link rel="stylesheet" href="css/style.css?v=34">
+    <link rel="stylesheet" href="css/style.css?v=35">
     <script src="https://cdn.jsdelivr.net/npm/babylonjs@9.37.0/babylon.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/babylonjs-materials@9.37.0/babylonjs.materials.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@9.37.0/babylonjs.serializers.min.js"></script>
@@ -325,6 +325,12 @@
                     <button type="button" data-view="printer">Whole printer</button>
                     <button type="button" data-view="close">Close up</button>
                 </div>
+                <button type="button" id="lapse-btn" class="view-card" title="Finish a print first" disabled>Time-lapse</button>
+                <button type="button" id="sound-btn" class="view-card" title="The motors, fans and beeps of a real printer" aria-pressed="false">Sound off</button>
+                <div id="lapse-card" class="view-card" hidden>
+                    <span id="lapse-text"></span> <span class="help-icon help-icon-sm" onclick="showHelp('timelapse')">?</span>
+                    <button type="button" id="lapse-save">Save video</button>
+                </div>
                 <div id="cutaway" class="view-card" hidden>
                     <label for="cut-slider">Look inside: <span id="cut-value">whole print</span></label>
                     <input type="range" id="cut-slider" min="1" max="1" value="1" step="1">
@@ -549,13 +555,15 @@
         </div>
     </div>
 
-    <script src="js/GCodeParser.js?v=34"></script>
-    <script src="js/GCodeGenerator.js?v=34"></script>
-    <script src="js/STLSlicer.js?v=34"></script>
-    <script src="js/PrintFailures.js?v=34"></script>
-    <script src="js/PrinterModels.js?v=34"></script>
-    <script src="js/PrinterSimulator.js?v=34"></script>
-    <script src="js/main.js?v=34"></script>
+    <script src="js/GCodeParser.js?v=35"></script>
+    <script src="js/GCodeGenerator.js?v=35"></script>
+    <script src="js/STLSlicer.js?v=35"></script>
+    <script src="js/PrintFailures.js?v=35"></script>
+    <script src="js/PrinterModels.js?v=35"></script>
+    <script src="js/PrinterSimulator.js?v=35"></script>
+    <script src="js/PrinterSound.js?v=35"></script>
+    <script src="js/TimeLapse.js?v=35"></script>
+    <script src="js/main.js?v=35"></script>
 
     <script>
     // Help content database
@@ -603,6 +611,10 @@
         'printer-status': {
             title: 'Printer status',
             content: '<div class="help-section"><p>The layer and the G-code line the printer is on, where the nozzle is, the temperatures, and how far along the print is.</p></div>'
+        },
+        'timelapse': {
+            title: 'Time-lapse and sound',
+            content: '<div class="help-section"><p>A <strong>time-lapse</strong> shows the whole print in a few seconds. Cameras on real printers make one by taking a picture after every layer, with the print head moved out of the way. This one does the same, so the print seems to grow by itself. If something went wrong, watch for the layer where it happened.</p><p>Turn or zoom the view first, then press <strong>Save video</strong> to record it from there. It plays once while it records, so keep this tab open.</p><p><strong>Sound</strong> is off until you turn it on. The hum is the motors: they turn in tiny steps, and the faster the steps, the higher the note. A slanted line runs two motors at once, so you hear two notes. The hiss is the fans. One cools the plastic, and stays off for the first layer so that layer sticks, and for ABS, which lifts if it cools too fast.</p></div>'
         },
         'estimate': {
             title: 'Time, plastic and cost',
