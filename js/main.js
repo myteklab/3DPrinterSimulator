@@ -720,10 +720,18 @@ function originInMiddle(mesh) {
     return ['x', 'y', 'z'].filter(k => Math.abs(lo[k] + hi[k]) <= (hi[k] - lo[k]) * 0.1).length >= 2;
 }
 
-/** A new model on the plate: the last print and its colors would stand in the way of it. */
+/**
+ * A new model makes the last slice out of date: its print, colors, numbers and Print button go
+ * until the next Slice. A print under way is left alone.
+ */
 function clearOldPrint() {
     if (isPrintComplete) resetSimulation();
+    if (simulator.isPlaying || simulator.isHeating || simulator.isQuickPrinting || simulator.layersPrinted()) return;
     simulator.setOverhangs([]);
+    setEstimate(null);
+    simulator.totalLayers = simulator.totalLines = 0;
+    resetHUD();
+    document.getElementById('play-btn').disabled = true;
 }
 
 /**
