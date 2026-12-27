@@ -24,6 +24,8 @@ const BRIDGE_SAG = 0.0006;    // estimate: about 0.1 mm over 20 mm, 1.2 mm over 
 const SIDE_HOLD = 1.5;        // estimate: a line this close to the layer below hangs on, drooping
 const GRIP = 2.5;             // estimate: height in mm for each cubic mm of the footprint's stiffness
 const CORNER_HOLD = 0.9;      // estimate: mm of lift a warm plate holds down, twice that with a brim
+const STUCK = 0.4;            // estimate: share of a lifting part, from its middle out, that stays on the plate
+const LOOSE_FILL = 0.12;      // estimate: share of a spaghetti pile that is plastic, the rest is air
 const WARP_HEIGHT = 4;        // the study found the most lift in parts 2 to 4 mm tall
 
 /** Flatness lost by an ABS bar of this length in a 75 C chamber, fitted to the study's table. */
@@ -362,6 +364,29 @@ class PlateMap {
     }
     get(x, y) { const c = this.cell(x, y); return c < 0 ? 0 : this.z[c]; }
     raise(x, y, z) { const c = this.cell(x, y); if (c >= 0 && z > this.z[c]) this.z[c] = z; }
+    /** Adds this much loose plastic, in cubic mm, to a patch 5 mm across. */
+    heap(x, y, volume) {
+        for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+            const c = this.cell(x + i, y + j);
+            if (c >= 0) this.z[c] += volume / 25;
+        }
+    }
+    /** Fills gaps up to 6 mm wide. A loose strand lies across the holes between infill lines. */
+    close() {
+        for (const pick of [Math.max, Math.min]) for (const along of [1, 300]) {
+            const from = this.z.slice(), n = 300;
+            for (let c = 0; c < from.length; c++) {
+                const i = along === 1 ? c % n : Math.floor(c / n);
+                let v = from[c];
+                for (let k = Math.max(-3, -i); k <= Math.min(3, n - 1 - i); k++) v = pick(v, from[c + k * along]);
+                this.z[c] = v;
+            }
+        }
+    }
+}
+
+function minMax(list) {
+    return list.reduce(([lo, hi], v) => [Math.min(lo, v), Math.max(hi, v)], [Infinity, -Infinity]);
 }
 
 /** Where a point of a part ends up when the part tips over the edge of its foot. */
@@ -408,72 +433,114 @@ function topple(commands, event, foot, before) {
         return tip;
     });
     const inward = t => t.dx * foot.x + t.dy * foot.y < 0;
-    ways.sort((a, b) => b.angle - a.angle || Math.round((a.edge - b.edge) * 10) || inward(b) - inward(a));
-    const tip = event.tip = ways[0];
-    // Too wide to fall over: the nozzle shoves it aside instead
-    if (tip.angle < 0.35 && fits({ ...tip, slide: 6 })) tip.slide = 6;
-    // A loose tower has nothing holding its foot, so the foot skids back as the top goes over and
-    // it lands across the spot it stood on. With no grip at all that would be half its height; 0.4 is
-    // our estimate. Hinged on the spot, its foot lay in the loose plastic and looked unraveled.
-    const tall = own.reduce((z, p) => Math.max(z, p.z), 0);
-    if (tip.angle > 1.4 && tall > tip.edge * 4) {
-        for (let back = 1; back <= tall * 0.4 && fits({ ...tip, slide: -back }); back++) tip.slide = -back;
+    // It goes over only if that leaves its weight lower, and without lifting it far on the way.
+    // Half a ball is bottom heavy: it rocks and settles again, and the nozzle shoves it aside.
+    const mass = ['x', 'y', 'z'].map(k => own.reduce((t, p) => t + p[k], 0) / own.length);
+    const goesOver = t => {
+        const high = angle => tipPoint({ ...t, angle }, ...mass).z;
+        let most = 0;
+        for (let a = 0; a <= t.angle; a += 0.02) most = Math.max(most, high(a));
+        return high(t.angle) < mass[2] - 0.5 && most < mass[2] * 1.15;
+    };
+    const over = ways.filter(goesOver);
+    let tip;
+    if (over.length) {
+        over.sort((a, b) => b.angle - a.angle || Math.round((a.edge - b.edge) * 10) || inward(b) - inward(a));
+        tip = over[0];
+        // A loose tower has nothing holding its foot, so the foot skids back as the top goes over and
+        // it lands across the spot it stood on. With no grip at all that would be half its height; 0.4 is
+        // our estimate. Hinged on the spot, its foot lay in the loose plastic and looked unraveled.
+        const tall = own.reduce((z, p) => Math.max(z, p.z), 0);
+        if (tip.angle > 1.4 && tall > tip.edge * 4) {
+            for (let back = 1; back <= tall * 0.4 && fits({ ...tip, slide: -back }); back++) tip.slide = -back;
+        }
+    } else {
+        for (const t of ways) {
+            t.angle = 0;
+            const along = own.map(p => (p.x - foot.x) * t.dx + (p.y - foot.y) * t.dy);
+            // Out from under the nozzle, or as far as there is room
+            const clear = Math.max(...minMax(along).map(Math.abs)) * 2 + 4;
+            const onPlate = slide => some.every(p => Math.abs(p.x + t.dx * slide) < 108 && Math.abs(p.y + t.dy * slide) < 108);
+            while (t.slide < clear && onPlate(t.slide + 1) && fits({ ...t, slide: t.slide + 1 })) t.slide++;
+            t.room = t.slide / clear;
+        }
+        ways.sort((a, b) => Math.round((b.room - a.room) * 20) || a.slide - b.slide || inward(b) - inward(a));
+        tip = ways[0];
     }
+    event.tip = tip;
+    event.fell = over.length > 0;
+    // Wider up top than at the foot: supports would have held it
+    const reach = own.reduce((r, p) => Math.max(r, Math.hypot(p.x - foot.x, p.y - foot.y)), 0);
+    event.topHeavy = reach > tip.edge * 2;
     for (const p of own) tip.up = Math.max(tip.up, 0.2 - tipPoint({ ...tip, up: 0 }, p.x, p.y, p.z).z);
     for (const p of own) { const q = tipPoint(tip, p.x, p.y, p.z); map.raise(q.x, q.y, q.z); }
+    map.close();
 }
 
 /**
  * Plastic for a part that is no longer there. The printer does not know, so the line keeps
  * coming and curls up on whatever is below. As a loose round strand it is shorter than the line
- * it should have been, and a pile of it is mostly air.
+ * it should have been, and a pile of it is mostly air. The end wanders in curls under the nozzle,
+ * a short step at a time, and turns back at a high edge; a few times it goes over and hangs down.
  */
 function tangle(commands, lines) {
+    const lengthOf = i => Math.hypot(commands[i].to.x - commands[i].from.x, commands[i].to.y - commands[i].from.y) * 0.64;
     let total = 0;
-    for (const [l] of lines) for (let i = l.from; i < l.to; i++) total += Math.hypot(commands[i].to.x - commands[i].from.x, commands[i].to.y - commands[i].from.y);
-    const step = Math.max(2, total * 0.64 / 40000);
+    for (const [l, e] of lines) for (let i = l.from; i < l.to; i++) { total += lengthOf(i); e.strandLength = (e.strandLength || 0) + lengthOf(i); }
+    const step = Math.max(2, total / 40000);
     // The same print fails the same way each time
     let seed = 7;
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const turns = [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.8, -1.8, 2.5, -2.5, Math.PI];
     for (const [line, e] of lines) {
-        const s = e.strand || (e.strand = { x: commands[line.from].from.x, y: commands[line.from].from.y, turn: 0, way: 1, ox: 0, oy: 0, r: 5, left: 0, laid: 0, high: 0.5, last: null });
+        const start = commands[line.from].from;
+        const s = e.strand || (e.strand = { x: start.x, y: start.y, heading: 0, way: 1, r: 5, left: 0, laid: 0, high: 0.5, last: null });
         for (let i = line.from; i < line.to; i++) {
-            const { from: a, to: b } = commands[i];
-            const len = Math.hypot(b.x - a.x, b.y - a.y) * 0.64;
-            const drawn = s.last ? [s.last] : [];
-            s.left += len;
-            for (; s.left >= step; s.left -= step) {
+            const { to: b } = commands[i];
+            if (!s.last) s.last = { x: s.x, y: s.y, z: Math.min(b.z, e.ground.get(s.x, s.y) + 0.4) };
+            const drawn = [s.last];
+            const lay = (x, y, z) => { s.last = { x, y, z: Math.max(0.2, Math.min(b.z, z)) }; drawn.push(s.last); };
+            s.left += lengthOf(i);
+            while (s.left >= step) {
+                s.left -= step;
                 s.laid += step;
-                const k = 1 - Math.exp(-step / 40);
+                const k = 1 - Math.exp(-step / 40), { x, y, z } = s.last;
                 s.x += (b.x - s.x) * k;
                 s.y += (b.y - s.y) * k;
                 s.r = Math.min(11, Math.max(2, s.r + (rnd() - 0.5) * 2.4));
-                // Now and then it buckles and curls the other way, starting a new loop beside the last.
-                // Always turning one way wound a neat nest.
-                if (rnd() < step / 45) {
-                    s.ox += 2 * s.r * Math.cos(s.turn);
-                    s.oy += 2 * s.r * Math.sin(s.turn);
-                    s.turn += Math.PI;
-                    s.way = -s.way;
-                }
-                s.ox *= 1 - step / 60;
-                s.oy *= 1 - step / 60;
-                s.turn += s.way * step / s.r;
+                const out = Math.hypot(s.x - x, s.y - y);
+                const toMiddle = Math.sin(Math.atan2(s.y - y, s.x - x) - s.heading);
+                // The pile spreads as it grows, about half as high as it is wide to one side
+                const reach = Math.max(8, Math.cbrt(s.laid * 0.126 / LOOSE_FILL / 0.52) * 0.9);
+                // Now and then it buckles and curls the other way; far out, always back to the middle
+                if (out > reach ? s.way * toMiddle < 0 : rnd() < step / 45) s.way = -s.way;
+                s.heading += s.way * step / (out > reach ? Math.min(s.r, 6) : s.r);
                 s.high = Math.min(1, Math.max(0.05, s.high + (rnd() - 0.5) * 0.5));
-                // 0.126 square mm of strand, one part plastic to sixteen of air, over a 40 mm circle
-                const pile = Math.min(s.laid * 0.126 / 0.06 / 1250, b.z * 0.8);
-                // Loops hang over a low edge; over a high one their own weight would pull them off
-                const base = e.ground.get(s.x, s.y);
-                const spot = [1, 0.7, 0.4, 0.2, 0].map(k => ({ x: s.x + (s.ox + Math.cos(s.turn) * s.r) * k, y: s.y + (s.oy + Math.sin(s.turn) * s.r) * k }))
-                    .find(p => { const g = e.ground.get(p.x, p.y); return Math.abs(g - base) < 4 || Math.max(g, base) < 10; }) || { x: s.x, y: s.y };
-                const z = Math.max(0.2, Math.min(b.z, e.ground.get(spot.x, spot.y) + 0.2 + (pile + 1.5) * s.high));
-                // Drapes off the side of the part that fell, rather than dropping straight down it
-                s.last = { ...spot, z: s.last ? Math.max(z, s.last.z - step) : z };
-                drawn.push(s.last);
+                const here = e.ground.get(x, y);
+                const go = turns.map(t => {
+                    const heading = s.heading + t * s.way, nx = x + Math.cos(heading) * step, ny = y + Math.sin(heading) * step;
+                    return { heading, x: nx, y: ny, ground: e.ground.get(nx, ny) };
+                }).filter(p => Math.abs(p.x) < 109 && Math.abs(p.y) < 109 && p.ground < b.z);
+                const level = p => Math.abs(p.ground - here) < 4 || Math.max(p.ground, here) < 10;
+                const hangs = rnd() < step * 6 / e.strandLength && go.find(p => !level(p));
+                const next = hangs || go.find(level) || go[0];
+                if (!next) continue;
+                s.heading = next.heading;
+                e.ground.heap(next.x, next.y, step * 0.126 / LOOSE_FILL);
+                const nz = next.ground + 0.2 + 1.5 * s.high;
+                if (level(next)) {
+                    if (nz > z + 2) lay(x, y, nz); // up the side before going over
+                    lay(next.x, next.y, Math.max(nz, z - step));
+                    continue;
+                }
+                const wall = next.ground > here ? { x, y } : next, drop = nz - z;
+                for (const part of [0.1, 0.4, 0.7, 0.95]) lay(wall.x + (rnd() - 0.5) * 0.4, wall.y + (rnd() - 0.5) * 0.4, z + drop * part);
+                lay(next.x, next.y, nz);
+                s.left -= Math.abs(drop);
             }
             commands[i].drawn = drawn;
             commands[i].loose = true;
         }
     }
-    for (const [, e] of lines) { delete e.ground; delete e.strand; }
+    for (const [, e] of lines) { delete e.ground; delete e.strand; delete e.strandLength; }
 }

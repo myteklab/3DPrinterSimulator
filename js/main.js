@@ -1605,8 +1605,8 @@ function failureText(f) {
     }
     const why = f.struck ? 'The nozzle hit a drooping edge and knocked the part loose.'
         : `The part broke loose: it was ${Math.round(f.z)} mm tall, and only ${millimeters(f.width)} wide at the bottom.`;
-    const fix = f.struck ? 'Turn on Supports and slice again.' : f.brim ? 'Turn the part on its side, or give it a wider bottom.' : 'Add a Brim and slice again, or turn the part on its side.';
-    return `${at} ${why} The printer cannot tell, so it keeps going, and the new plastic falls from the nozzle and piles up in loops like spaghetti. ${fix}`;
+    const fix = f.struck || f.topHeavy ? 'Turn on Supports and slice again.' : f.brim ? 'Turn the part on its side, or give it a wider bottom.' : 'Add a Brim and slice again, or turn the part on its side.';
+    return `${at} ${why} It ${f.fell ? 'fell over' : 'slid away'} in one piece. The printer cannot tell, so it keeps going, and the new plastic falls from the nozzle and piles up in loops like spaghetti. ${fix}`;
 }
 
 function showFailure(f) {
@@ -1933,10 +1933,10 @@ function onPrintComplete() {
     if (!restoringPrint) markUnsavedChanges();
 
     // Show completion toast
+    const wrong = simulator.failures && simulator.failures.events.length + simulator.failures.warps.length;
+    if (wrong) document.getElementById('failure-title').textContent = 'Print finished, but not as planned';
     if (!restoringPrint) {
-        const wrong = simulator.failures && simulator.failures.events.length + simulator.failures.warps.length;
         if (wrong) {
-            document.getElementById('failure-title').textContent = 'Print finished, but not as planned';
             if (document.getElementById('failure-card').hidden) showToast('Print finished, but not as planned.', 'info', 4000);
         }
         else showToast(simulator.failures ? 'Print finished, and nothing went wrong.' : 'Print simulation complete!', 'success', 3000);

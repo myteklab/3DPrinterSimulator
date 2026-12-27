@@ -281,7 +281,7 @@ class PrinterSimulator {
 
     /** Plastic with nothing under it hangs from the nozzle down to the loops it has already made. */
     hangStrand(dt) {
-        if (!this.strandTo || this.cut !== null || this.currentCommandIndex >= this.commands.length) {
+        if (!this.strandTo || this.falling || this.parked || this.cut !== null || this.currentCommandIndex >= this.commands.length) {
             this.dropStrand();
             return;
         }
@@ -668,6 +668,12 @@ class PrinterSimulator {
         const deltaTime = (currentTime - this.lastFrameTime) / 1000; // Convert to seconds
         this.lastFrameTime = currentTime;
 
+        // Nothing lands until the part has: loops drawn during the fall hung in the air around it
+        if (this.falling) {
+            requestAnimationFrame(() => this.animate());
+            return;
+        }
+
         // Enable smooth interpolation at slow-medium speeds for realistic appearance
         const newInterpolationMode = this.speed <= 30;
 
@@ -768,7 +774,7 @@ class PrinterSimulator {
             let commandsToProcess = Math.floor(this.frameAccumulator);
             this.frameAccumulator -= commandsToProcess;
 
-            for (let i = 0; i < commandsToProcess && this.currentCommandIndex < this.commands.length; i++) {
+            for (let i = 0; i < commandsToProcess && !this.falling && this.currentCommandIndex < this.commands.length; i++) {
                 this.executeCommand(this.commands[this.currentCommandIndex]);
                 this.currentCommandIndex++;
 
@@ -929,6 +935,8 @@ class PrinterSimulator {
                 }
                 this.currentSegment = [];
                 this.lastSegmentCount = 0; // Reset so next updateLineMesh knows to rebuild
+            } else if (this.currentSegment.length) {
+                this.currentSegment = []; // a loose bit too short to draw, or the next line would start from it
             }
         }
     }
@@ -1030,7 +1038,8 @@ class PrinterSimulator {
             for (const { w, by } of steps) {
                 const dx = x - w.x, dy = y - w.y;
                 if (Math.abs(dx * w.ux + dy * w.uy) > w.halfLong || Math.abs(dy * w.ux - dx * w.uy) > w.halfShort) continue;
-                return by * Math.min(1, (dx * dx + dy * dy) / (w.far * w.far));
+                const peeled = Math.min(1, Math.hypot(dx, dy) / w.far) - STUCK;
+                return peeled <= 0 ? 0 : by * (peeled / (1 - STUCK)) ** 2;
             }
             return 0;
         };
@@ -1085,7 +1094,7 @@ class PrinterSimulator {
     moveFalling(dt) {
         if (!this.falling) return;
         this.falling.time += dt;
-        const t = this.falling.time / 0.9;
+        const t = this.falling.time / 0.6;
         if (t < 1) this.poseFalling(t * t);
         else this.settleFalling();
     }
