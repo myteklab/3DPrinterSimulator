@@ -100,9 +100,10 @@ async function loadTestPart(id) {
         const model = await loadSTLFromTextCore(text, part.name);
         if (!model) return;
         const fits = standClear(model);
+        clearOldPrint();
         selectModel(model.id);
         markDirty();
-        if (fits) showToast(part.note, 'info', 6000);
+        if (fits && document.getElementById('failure-card').hidden) showToast(part.note, 'info', 6000);
     } catch (e) {
         showToast('That part did not load. Check your connection and try again.', 'error', 4000);
     }
@@ -617,7 +618,9 @@ async function handleSTLUpload(event) {
         // Create ghost preview mesh
         createGhostPreview(model);
         autoFitModel(model);
+        centerOrigin(model);
         standClear(model);
+        clearOldPrint();
 
         // Automatically drop to build plate so model sits correctly
         // Wait a frame for the mesh to be fully created
@@ -671,9 +674,61 @@ function autoFitModel(model) {
     showToast(`This model was ${biggest.toFixed(biggest < 10 ? 1 : 0)} mm across, so it was scaled to ${target} mm. Change it with Scale.`, 'info', 5000);
 }
 
+/** Make a point of the model its zero point. The total is saved, for models that load from a link again. */
+function moveOrigin(model, { x, y, z }) {
+    const moved = v => ({ x: v.x - x, y: v.y - y, z: v.z - z });
+    model.mesh = model.mesh.map(t => ({ ...t, v1: moved(t.v1), v2: moved(t.v2), v3: moved(t.v3) }));
+    const was = model.origin || { x: 0, y: 0, z: 0 };
+    model.origin = { x: was.x + x, y: was.y + y, z: was.z + z };
+}
+
 /**
- * A new model goes to the free spot nearest the middle. Two in one place slice as a single lump.
- * The gap leaves room for a brim on each.
+ * The handles sit at a model's zero point, and many design programs put that at a corner or far
+ * away. Move it to the middle of the bottom, without moving the model.
+ */
+function centerOrigin(model) {
+    const mesh = model.previewMesh;
+    if (!mesh) return;
+    const world = mesh.computeWorldMatrix(true).clone(), m = world.m;
+    const at = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < at.length; i += 3) {
+        for (let k = 0; k < 3; k++) {
+            const v = at[i] * m[k] + at[i + 1] * m[4 + k] + at[i + 2] * m[8 + k] + m[12 + k];
+            if (v < lo[k]) lo[k] = v;
+            if (v > hi[k]) hi[k] = v;
+        }
+    }
+    const spot = new BABYLON.Vector3((lo[0] + hi[0]) / 2, lo[1], (lo[2] + hi[2]) / 2);
+    if (BABYLON.Vector3.Distance(spot, mesh.position) < 0.05) return;
+    const origin = BABYLON.Vector3.TransformCoordinates(spot, BABYLON.Matrix.Invert(world));
+    moveOrigin(model, origin);
+    for (let i = 0; i < at.length; i += 3) {
+        at[i] -= origin.x;
+        at[i + 1] -= origin.y;
+        at[i + 2] -= origin.z;
+    }
+    mesh.setVerticesData(BABYLON.VertexBuffer.PositionKind, at);
+    mesh.position = spot;
+    mesh.computeWorldMatrix(true);
+    model.position = { x: spot.x, y: spot.z, z: spot.y };
+}
+
+/** In its own axes, so a tilted model counts too: the middle of its base is off center in height only. */
+function originInMiddle(mesh) {
+    const { minimum: lo, maximum: hi } = mesh.getBoundingInfo();
+    return ['x', 'y', 'z'].filter(k => Math.abs(lo[k] + hi[k]) <= (hi[k] - lo[k]) * 0.1).length >= 2;
+}
+
+/** A new model on the plate: the last print and its colors would stand in the way of it. */
+function clearOldPrint() {
+    if (isPrintComplete) resetSimulation();
+    simulator.setOverhangs([]);
+}
+
+/**
+ * A new model goes to the free spot nearest the middle, wherever its file had it. Two in one
+ * place slice as a single lump. The gap leaves room for a brim on each.
  */
 function standClear(model) {
     const PLATE = 220, GAP = 12;
@@ -682,7 +737,9 @@ function standClear(model) {
         const { minimumWorld: lo, maximumWorld: hi } = m.previewMesh.getBoundingInfo().boundingBox;
         return { x0: lo.x, x1: hi.x, z0: lo.z, z1: hi.z };
     };
-    if (!model.previewMesh) return true;
+    const mesh = model.previewMesh;
+    if (!mesh) return true;
+    model.position.x = model.position.y = mesh.position.x = mesh.position.z = 0;
     const others = loadedModels.filter(m => m !== model && m.previewMesh).map(footprint);
     if (!others.length) return true;
     const own = footprint(model), spots = [];
@@ -695,12 +752,8 @@ function standClear(model) {
         showToast('There is no free room on the plate, so this one overlaps another. Move it, or remove one.', 'info', 6000);
         return false;
     }
-    const mesh = model.previewMesh;
-    mesh.position.x += spot[0];
-    mesh.position.z += spot[1];
+    [model.position.x, model.position.y] = [mesh.position.x, mesh.position.z] = spot;
     mesh.computeWorldMatrix(true);
-    model.position.x = mesh.position.x;
-    model.position.y = mesh.position.z;
     return true;
 }
 
@@ -807,10 +860,15 @@ async function loadSTLFromURLCore(url, opts = {}) {
         clearStarter();
         loadedModels.push(model);
 
+        if (opts.origin) moveOrigin(model, opts.origin);
         // Create ghost preview mesh
         createGhostPreview(model);
         autoFitModel(model);
-        if (!opts.restoring) standClear(model);
+        if (!opts.restoring) {
+            centerOrigin(model);
+            standClear(model);
+            clearOldPrint();
+        }
 
         // Automatically drop to build plate. A saved project says where its models stand.
         if (!opts.restoring) setTimeout(() => {
@@ -1540,7 +1598,7 @@ function failureText(f) {
     const why = f.struck ? 'The nozzle hit a drooping edge and knocked the part loose.'
         : `The part broke loose: it was ${Math.round(f.z)} mm tall, and only ${millimeters(f.width)} wide at the bottom.`;
     const fix = f.struck ? 'Turn on Supports and slice again.' : f.brim ? 'Turn the part on its side, or give it a wider bottom.' : 'Add a Brim and slice again, or turn the part on its side.';
-    return `${at} ${why} The printer cannot tell, so it keeps going and makes spaghetti. ${fix}`;
+    return `${at} ${why} The printer cannot tell, so it keeps going, and the plastic piles up in loops like spaghetti. ${fix}`;
 }
 
 function showFailure(f) {
@@ -2798,7 +2856,7 @@ function settleModel(model) {
 }
 
 /** Put a saved model back as it was: positions are plate axes, turns and sizes the mesh's own. */
-function restoreTransform(model, { position, rotation, scale }) {
+function restoreTransform(model, { position, rotation, scale, origin }) {
     model.position = { ...position };
     model.rotation = { ...rotation };
     model.scale = { ...scale };
@@ -2809,6 +2867,7 @@ function restoreTransform(model, { position, rotation, scale }) {
     mesh.rotation = new BABYLON.Vector3(rad(rotation.x), rad(rotation.y), rad(rotation.z));
     mesh.scaling = new BABYLON.Vector3(scale.x, scale.y, scale.z);
     if (lowestPoint(mesh) < -0.1) settleModel(model);
+    if (!origin && !originInMiddle(mesh)) centerOrigin(model); // saved before zero points were moved
     selectModel(model.id);
     showModels();
 }
@@ -3134,6 +3193,7 @@ function serializeProjectData() {
             position: model.position,
             rotation: model.rotation,
             scale: model.scale,
+            origin: model.origin,
             url: model.url || null  // Save URL for reloading if available
         };
 
@@ -3274,7 +3334,7 @@ function loadProjectData(data) {
                 if (modelData.url) {
                     // Model was loaded from URL - reload it
                     console.log(`Reloading model from URL: ${modelData.url}`);
-                    loadSTLFromURLCore(modelData.url, { restoring: true }).then((restored) => {
+                    loadSTLFromURLCore(modelData.url, { restoring: true, origin: modelData.origin }).then((restored) => {
                         if (restored) restoreTransform(restored, modelData);
                     });
                 } else if (modelData.stlData) {
