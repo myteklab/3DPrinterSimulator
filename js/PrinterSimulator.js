@@ -458,9 +458,11 @@ class PrinterSimulator {
     }
 
     _updateOverhangVisibility() {
+        // A bridge that sags, or a part that falls, leaves its highlight behind in the air
+        const moved = this._printedZ !== null && this.failures && this.failures.events.length + this.failures.warps.length > 0;
         for (const o of this.overhangLayers) {
             const cut = this.cut === null ? Infinity : this.layerTops[this.cut - 1] + 1e-3;
-            o.mesh.setEnabled(this.overhangsVisible && o.z <= cut && (this._printedZ === null || o.z <= this._printedZ + 1e-6));
+            o.mesh.setEnabled(this.overhangsVisible && !moved && o.z <= cut && (this._printedZ === null || o.z <= this._printedZ + 1e-6));
         }
     }
 
@@ -1008,6 +1010,11 @@ class PrinterSimulator {
     /** A part has come off the plate: it gets a mesh of its own, and tips over. */
     partFalls({ members, tip }) {
         this.settleFalling();
+        // The line being drawn belongs to the part as it stood
+        if (this.currentSegment.length > 1) this.allPathSegments.push(this.takeSegment());
+        this.currentSegment = [];
+        this.lastInterpolatedPosition = null;
+        this.updateLineMesh();
         const gone = [], kept = [];
         for (const segment of this.allPathSegments) {
             if (!members[segment.index]) { kept.push(segment); continue; }
@@ -1134,9 +1141,29 @@ class PrinterSimulator {
     }
 
     /**
-     * Look inside: show only the first `layers` layers. Lines are stored in the order they were
-     * printed, so hiding the top of a print is drawing less of the list. null brings it all back.
+     * cutAt hides the end of a mesh's list, so the list has to run from the bottom up. A part that
+     * fell joins it after the spaghetti, and a second part starts again from the plate.
      */
+    sortByHeight(mesh) {
+        const spans = mesh.metadata.spans;
+        if (spans.every(([y], i) => !i || y >= spans[i - 1][0])) return;
+        const from = mesh.getIndices(), to = new Uint32Array(from.length);
+        const parts = [];
+        let start = 0;
+        for (const span of spans) {
+            parts.push({ span, start });
+            start += span[1];
+        }
+        parts.sort((a, b) => a.span[0] - b.span[0]);
+        let at = 0;
+        for (const { span, start } of parts) {
+            for (let i = 0; i < span[1]; i++) to[at++] = from[start + i];
+        }
+        mesh.setIndices(to);
+        mesh.metadata.spans = parts.map(p => p.span);
+    }
+
+    /** Look inside: show only the first `layers` layers. null brings it all back. */
     cutAt(layers) {
         if (layers === this.cut) return;
         this.settleFalling();
@@ -1144,6 +1171,7 @@ class PrinterSimulator {
         this.cut = layers;
         const top = layers === null ? Infinity : (this.layerTops[layers - 1] || 0) + 1e-3;
         for (const mesh of [...this.frozenMeshes, ...this.mergedMeshes]) {
+            if (layers !== null) this.sortByHeight(mesh);
             let count = 0;
             for (const [y, n] of mesh.metadata.spans) if (y <= top) count += n;
             mesh.subMeshes[0].indexCount = count;

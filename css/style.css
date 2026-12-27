@@ -1008,6 +1008,7 @@ label:has(input[type="checkbox"]) {
     color: #ccc;
     border-radius: 3px;
     min-width: 75px;
+    width: auto; /* every other select fills its row */
 }
 
 .inline-checkbox {
@@ -2024,7 +2025,11 @@ details.link-loader[open] > summary { margin-bottom: 6px; }
 #failure-card ul { margin: 6px 0 0; padding-left: 16px; }
 #failure-card li + li { margin-top: 6px; }
 
-.toolbar-group.grow { flex-wrap: wrap; }
+/* The settings share rows with the buttons, instead of stacking in the narrow gap between them. */
+.dock-toolbar { justify-content: flex-start; column-gap: 8px; }
+.toolbar-group.grow { display: contents; }
+.dock-toolbar .toolbar-divider { margin: 0 2px; }
+.dock-toolbar .toolbar-group:last-child { margin-left: auto; }
 
 /* The welcome note is centered until the status box needs that room. */
 @media (max-width: 1340px) {
@@ -2038,7 +2043,6 @@ details.link-loader[open] > summary { margin-bottom: 6px; }
 
 /* Too narrow to lay cards over the picture: they go under it. */
 @media (max-width: 640px) {
-    .toolbar-group.grow { flex: 1 1 100%; justify-content: flex-start; }
     #view-bar { position: static; padding: 6px 8px; gap: 6px; background: var(--panel); }
     #view-bar .view-card { padding: 4px 8px; }
     #cut-slider { width: 150px; }

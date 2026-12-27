@@ -430,7 +430,7 @@ function tangle(commands, lines) {
     let seed = 7;
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     for (const [line, e] of lines) {
-        const s = e.strand || (e.strand = { x: commands[line.from].from.x, y: commands[line.from].from.y, turn: 0, r: 5, left: 0, laid: 0, high: 0.5, last: null });
+        const s = e.strand || (e.strand = { x: commands[line.from].from.x, y: commands[line.from].from.y, turn: 0, way: 1, ox: 0, oy: 0, r: 5, left: 0, laid: 0, high: 0.5, last: null });
         for (let i = line.from; i < line.to; i++) {
             const { from: a, to: b } = commands[i];
             const len = Math.hypot(b.x - a.x, b.y - a.y) * 0.64;
@@ -441,14 +441,24 @@ function tangle(commands, lines) {
                 const k = 1 - Math.exp(-step / 40);
                 s.x += (b.x - s.x) * k;
                 s.y += (b.y - s.y) * k;
-                s.r = Math.min(11, Math.max(3, s.r + (rnd() - 0.5) * 1.6));
-                s.turn += step / s.r;
-                s.high = Math.min(1, Math.max(0.05, s.high + (rnd() - 0.5) * 0.3));
+                s.r = Math.min(11, Math.max(2, s.r + (rnd() - 0.5) * 2.4));
+                // Now and then it buckles and curls the other way, starting a new loop beside the last.
+                // Always turning one way wound a neat nest.
+                if (rnd() < step / 45) {
+                    s.ox += 2 * s.r * Math.cos(s.turn);
+                    s.oy += 2 * s.r * Math.sin(s.turn);
+                    s.turn += Math.PI;
+                    s.way = -s.way;
+                }
+                s.ox *= 1 - step / 60;
+                s.oy *= 1 - step / 60;
+                s.turn += s.way * step / s.r;
+                s.high = Math.min(1, Math.max(0.05, s.high + (rnd() - 0.5) * 0.5));
                 // 0.126 square mm of strand, one part plastic to sixteen of air, over a 40 mm circle
                 const pile = Math.min(s.laid * 0.126 / 0.06 / 1250, b.z * 0.8);
                 // Loops stay on top of what they land on; hanging over an edge they would be pulled back
                 const base = e.ground.get(s.x, s.y);
-                const spot = [1, 0.7, 0.4, 0.2, 0].map(k => ({ x: s.x + Math.cos(s.turn) * s.r * k, y: s.y + Math.sin(s.turn) * s.r * k }))
+                const spot = [1, 0.7, 0.4, 0.2, 0].map(k => ({ x: s.x + (s.ox + Math.cos(s.turn) * s.r) * k, y: s.y + (s.oy + Math.sin(s.turn) * s.r) * k }))
                     .find(p => Math.abs(e.ground.get(p.x, p.y) - base) < 4) || { x: s.x, y: s.y };
                 s.last = { ...spot, z: Math.max(0.2, Math.min(b.z, e.ground.get(spot.x, spot.y) + 0.2 + (pile + 1.5) * s.high)) };
                 drawn.push(s.last);

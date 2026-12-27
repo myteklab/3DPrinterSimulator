@@ -285,6 +285,7 @@ function setupEventListeners() {
     });
     document.getElementById('rainbow-mode').addEventListener('change', (e) => {
         simulator.rainbowMode = e.target.checked;
+        markDirty();
         console.log(`Rainbow mode: ${e.target.checked ? 'On' : 'Off'}`);
     });
 
@@ -1514,12 +1515,14 @@ function showFailure(f) {
     li.innerHTML = text;
     list.appendChild(li);
     document.getElementById('failure-card').hidden = false;
+    hideToast(); // the overhang tip would lie across the card
     showStarterHint(false);
 }
 
 function clearFailures() {
     document.getElementById('failure-list').innerHTML = '';
     document.getElementById('failure-card').hidden = true;
+    document.getElementById('failure-title').textContent = 'What went wrong';
 }
 
 // A highlight that stands apart from the filament: blue, or pink on a blue print.
@@ -1830,7 +1833,10 @@ function onPrintComplete() {
     // Show completion toast
     if (!restoringPrint) {
         const wrong = simulator.failures && simulator.failures.events.length + simulator.failures.warps.length;
-        if (wrong) showToast('Print finished, but not as planned. The list says why.', 'info', 5000);
+        if (wrong) {
+            document.getElementById('failure-title').textContent = 'Print finished, but not as planned';
+            if (document.getElementById('failure-card').hidden) showToast('Print finished, but not as planned.', 'info', 4000);
+        }
         else showToast(simulator.failures ? 'Print finished, and nothing went wrong.' : 'Print simulation complete!', 'success', 3000);
     }
     const learnPlay = document.getElementById('learn-play-btn');
@@ -3061,6 +3067,7 @@ function serializeProjectData() {
             supports: getElementValue('dock-supports', 'dock-supports', 'none'),
             brim: document.getElementById('dock-brim').checked,
             printFailures: document.getElementById('print-failures').checked,
+            rainbowLayers: document.getElementById('rainbow-mode').checked,
             printer: printerStyle,
             filamentColor: getElementValue('filament-color', 'learn-filament-color', '#FF6600'),
             lineThickness: 1.0, // Fixed value - not exposed in simple UI
@@ -3078,6 +3085,7 @@ function serializeProjectData() {
         printState: {
             printComplete: isPrintComplete,
             failures: printedUnder,
+            rainbow: !!simulator && simulator.frozenMeshes.some(m => m.isVerticesDataPresent(BABYLON.VertexBuffer.ColorKind)),
             gcode: currentGCode || null  // Save G-code for quick restoration
         }
     };
@@ -3169,6 +3177,8 @@ function loadProjectData(data) {
     setElementValue('dock-supports', settings.supports || 'none');
     document.getElementById('dock-brim').checked = !!settings.brim;
     document.getElementById('print-failures').checked = !!settings.printFailures;
+    document.getElementById('rainbow-mode').checked = !!settings.rainbowLayers;
+    if (simulator) simulator.rainbowMode = !!settings.rainbowLayers;
     setPrinter(settings.printer);
     if (settings.infillPattern) {
         setElementValue('dock-infill-pattern', settings.infillPattern);
@@ -3273,11 +3283,14 @@ function loadProjectData(data) {
                 // Use quick print to instantly render the completed print
                 // Skip finalQualityRender (3D tubes) — line mesh is sufficient for restore
                 showToast('Restoring print...', 'info', 1500);
+                // The box may have been changed after this print was made
+                simulator.rainbowMode = !!data.printState.rainbow;
                 simulator.quickPrint(() => {
                     // onPrintComplete runs right after this and would count the project as changed
                     setTimeout(() => { restoringPrint = false; }, 0);
+                    simulator.rainbowMode = document.getElementById('rainbow-mode').checked;
                     showModels();
-                    showToast('Print restored!', 'success', 2000);
+                    if (document.getElementById('failure-card').hidden) showToast('Print restored!', 'success', 2000);
                     console.log('Print restoration complete!');
                 }, true);
             }
