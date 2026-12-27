@@ -2657,7 +2657,9 @@ function removeModel(modelId, quiet) {
 
     console.log(`Removed model ${modelId}`);
     // quiet: swapping the starter for a saved project is not a change to that project
-    if (!quiet) markDirty();
+    if (quiet) return;
+    clearOldPrint();
+    markDirty();
 }
 
 /**
