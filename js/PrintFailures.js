@@ -412,6 +412,13 @@ function topple(commands, event, foot, before) {
     const tip = event.tip = ways[0];
     // Too wide to fall over: the nozzle shoves it aside instead
     if (tip.angle < 0.35 && fits({ ...tip, slide: 6 })) tip.slide = 6;
+    // A loose tower has nothing holding its foot, so the foot skids back as the top goes over and
+    // it lands across the spot it stood on. With no grip at all that would be half its height; 0.4 is
+    // our estimate. Hinged on the spot, its foot lay in the loose plastic and looked unraveled.
+    const tall = own.reduce((z, p) => Math.max(z, p.z), 0);
+    if (tip.angle > 1.4 && tall > tip.edge * 4) {
+        for (let back = 1; back <= tall * 0.4 && fits({ ...tip, slide: -back }); back++) tip.slide = -back;
+    }
     for (const p of own) tip.up = Math.max(tip.up, 0.2 - tipPoint({ ...tip, up: 0 }, p.x, p.y, p.z).z);
     for (const p of own) { const q = tipPoint(tip, p.x, p.y, p.z); map.raise(q.x, q.y, q.z); }
 }
@@ -455,11 +462,13 @@ function tangle(commands, lines) {
                 s.high = Math.min(1, Math.max(0.05, s.high + (rnd() - 0.5) * 0.5));
                 // 0.126 square mm of strand, one part plastic to sixteen of air, over a 40 mm circle
                 const pile = Math.min(s.laid * 0.126 / 0.06 / 1250, b.z * 0.8);
-                // Loops stay on top of what they land on; hanging over an edge they would be pulled back
+                // Loops hang over a low edge; over a high one their own weight would pull them off
                 const base = e.ground.get(s.x, s.y);
                 const spot = [1, 0.7, 0.4, 0.2, 0].map(k => ({ x: s.x + (s.ox + Math.cos(s.turn) * s.r) * k, y: s.y + (s.oy + Math.sin(s.turn) * s.r) * k }))
-                    .find(p => Math.abs(e.ground.get(p.x, p.y) - base) < 4) || { x: s.x, y: s.y };
-                s.last = { ...spot, z: Math.max(0.2, Math.min(b.z, e.ground.get(spot.x, spot.y) + 0.2 + (pile + 1.5) * s.high)) };
+                    .find(p => { const g = e.ground.get(p.x, p.y); return Math.abs(g - base) < 4 || Math.max(g, base) < 10; }) || { x: s.x, y: s.y };
+                const z = Math.max(0.2, Math.min(b.z, e.ground.get(spot.x, spot.y) + 0.2 + (pile + 1.5) * s.high));
+                // Drapes off the side of the part that fell, rather than dropping straight down it
+                s.last = { ...spot, z: s.last ? Math.max(z, s.last.z - step) : z };
                 drawn.push(s.last);
             }
             commands[i].drawn = drawn;

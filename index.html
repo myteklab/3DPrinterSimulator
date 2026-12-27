@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>3D Printer Simulator</title>
-    <link rel="stylesheet" href="css/style.css?v=30">
+    <link rel="stylesheet" href="css/style.css?v=31">
     <script src="https://cdn.jsdelivr.net/npm/babylonjs@9.37.0/babylon.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/babylonjs-materials@9.37.0/babylonjs.materials.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@9.37.0/babylonjs.serializers.min.js"></script>
@@ -549,13 +549,13 @@
         </div>
     </div>
 
-    <script src="js/GCodeParser.js?v=30"></script>
-    <script src="js/GCodeGenerator.js?v=30"></script>
-    <script src="js/STLSlicer.js?v=30"></script>
-    <script src="js/PrintFailures.js?v=30"></script>
-    <script src="js/PrinterModels.js?v=30"></script>
-    <script src="js/PrinterSimulator.js?v=30"></script>
-    <script src="js/main.js?v=30"></script>
+    <script src="js/GCodeParser.js?v=31"></script>
+    <script src="js/GCodeGenerator.js?v=31"></script>
+    <script src="js/STLSlicer.js?v=31"></script>
+    <script src="js/PrintFailures.js?v=31"></script>
+    <script src="js/PrinterModels.js?v=31"></script>
+    <script src="js/PrinterSimulator.js?v=31"></script>
+    <script src="js/main.js?v=31"></script>
 
     <script>
     // Help content database
@@ -614,7 +614,7 @@
         },
         'failures': {
             title: 'Print failures',
-            content: '<div class="help-section"><p>With this off, every print comes out perfect. Turn it on and a print can go wrong the way a real one does. Nothing is random: print again with the same settings and the same thing happens, so you can change one thing and see if it helps.</p><p><strong>Words to know:</strong> the <strong>nozzle</strong> is the hot tip the melted plastic comes out of. A <strong>Brim</strong> is a flat ring of plastic around the bottom that helps the part stick to the plate. <strong>Supports</strong> are thin columns that hold up parts over air. <strong>PLA</strong>, <strong>PETG</strong> and <strong>ABS</strong> are kinds of plastic. PLA is the easiest to print.</p><ul><li><strong>Sagging</strong>: plastic comes out soft and needs something under it. A bridge held at both ends is fine when it is short and sags more as it gets longer. An edge with nothing under it droops or falls. Fix: turn on Supports, or turn the part so there is less over air.</li><li><strong>Lifting corners</strong>: plastic shrinks as it cools and pulls the corners up. ABS does it most, and longer parts pull harder. PLA and PETG hardly do. Fix: a Brim, the Enclosed printer (it keeps the air warm), or a different plastic.</li><li><strong>Spaghetti</strong>: a tall part with a small bottom can break loose. If an edge droops, the nozzle can bump into it and knock the part over. The printer cannot tell, so it keeps pushing out plastic. The part is gone, so the plastic piles up in loops. Fix: a Brim, Supports, or turn the part on its side.</li></ul><p>A real printer may do a little better or worse than this one.</p><p><em>For teachers: how far ABS lifts comes from measured test prints. How far a bridge sags, when a part breaks loose and how well a brim holds are our estimates.</em></p></div>'
+            content: '<div class="help-section"><p>With this off, every print comes out perfect. Turn it on and a print can go wrong the way a real one does. Nothing is random: print again with the same settings and the same thing happens, so you can change one thing and see if it helps.</p><p><strong>Words to know:</strong> the <strong>nozzle</strong> is the hot tip the melted plastic comes out of. A <strong>Brim</strong> is a flat ring of plastic around the bottom that helps the part stick to the plate. <strong>Supports</strong> are thin columns that hold up parts over air. <strong>PLA</strong>, <strong>PETG</strong> and <strong>ABS</strong> are kinds of plastic. PLA is the easiest to print.</p><ul><li><strong>Sagging</strong>: plastic comes out soft and needs something under it. A bridge held at both ends is fine when it is short and sags more as it gets longer. An edge with nothing under it droops or falls. Fix: turn on Supports, or turn the part so there is less over air.</li><li><strong>Lifting corners</strong>: plastic shrinks as it cools and pulls the corners up. ABS does it most, and longer parts pull harder. PLA and PETG hardly do. Fix: a Brim, the Enclosed printer (it keeps the air warm), or a different plastic.</li><li><strong>Spaghetti</strong>: a tall part with a small bottom can break loose. If an edge droops, the nozzle can bump into it and knock the part over. The part falls over in one piece. The printer cannot tell, so it keeps pushing out plastic, and the new plastic falls from the nozzle and piles up in loops. Fix: a Brim, Supports, or turn the part on its side.</li></ul><p>A real printer may do a little better or worse than this one.</p><p><em>For teachers: how far ABS lifts comes from measured test prints. How far a bridge sags, when a part breaks loose and how well a brim holds are our estimates.</em></p></div>'
         },
         'gcode': {
             title: 'G-code',

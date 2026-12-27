@@ -1598,7 +1598,7 @@ function failureText(f) {
     const why = f.struck ? 'The nozzle hit a drooping edge and knocked the part loose.'
         : `The part broke loose: it was ${Math.round(f.z)} mm tall, and only ${millimeters(f.width)} wide at the bottom.`;
     const fix = f.struck ? 'Turn on Supports and slice again.' : f.brim ? 'Turn the part on its side, or give it a wider bottom.' : 'Add a Brim and slice again, or turn the part on its side.';
-    return `${at} ${why} The printer cannot tell, so it keeps going, and the plastic piles up in loops like spaghetti. ${fix}`;
+    return `${at} ${why} The printer cannot tell, so it keeps going, and the new plastic falls from the nozzle and piles up in loops like spaghetti. ${fix}`;
 }
 
 function showFailure(f) {

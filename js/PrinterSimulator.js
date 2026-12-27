@@ -259,6 +259,7 @@ class PrinterSimulator {
         }
         this.body.smooth = this.isPlaying ? Math.min(1, Math.max(0, (this.speed - 2) / 6)) * 0.3 : 0;
         this.body.step(dt, this.isPlaying);
+        this.hangStrand(dt);
         this.glowHead(dt);
         this.updateView(dt);
         this.moveFalling(dt);
@@ -276,6 +277,33 @@ class PrinterSimulator {
             });
             if (this.onPrintState) this.onPrintState(this.isPlaying || this.isHeating || this.isQuickPrinting ? 0 : this.layersPrinted());
         }
+    }
+
+    /** Plastic with nothing under it hangs from the nozzle down to the loops it has already made. */
+    hangStrand(dt) {
+        if (!this.strandTo || this.cut !== null || this.currentCommandIndex >= this.commands.length) {
+            this.dropStrand();
+            return;
+        }
+        const top = this.body.pos, low = this.strandLow || (this.strandLow = this.strandTo.clone());
+        // Hundreds of loops a second would whip the end about
+        BABYLON.Vector3.LerpToRef(low, this.strandTo, this.speed > 10 ? 1 - Math.exp(-dt / 0.25) : 1, low);
+        const fall = Math.max(0, top.y - low.y);
+        const path = BABYLON.Curve3.CreateCubicBezier(top, top.add(new BABYLON.Vector3(0, -fall * 0.6, 0)), low.add(new BABYLON.Vector3(0, fall * 0.3, 0)), low, 16).getPoints();
+        if (this.strand) {
+            BABYLON.MeshBuilder.CreateTube('strand', { path, instance: this.strand });
+            return;
+        }
+        this.strand = BABYLON.MeshBuilder.CreateTube('strand', { path, radius: this.lineThickness / 2, tessellation: 5, updatable: true }, this.scene);
+        this.strand.material = this.makePlastic('strandMat', this.rainbowMode ? this.getLayerColor(this.commands[this.currentCommandIndex].layer || 0) : this.lockedPrintColor || this.filamentColor);
+        this.strand.renderingGroupId = 1;
+        this.strand.isPickable = false;
+        this.strand.alwaysSelectAsActiveMesh = true;
+    }
+
+    dropStrand() {
+        if (this.strand) this.strand.dispose(false, true);
+        this.strand = this.strandLow = null;
     }
 
     /**
@@ -479,6 +507,8 @@ class PrinterSimulator {
         // Clean up print interaction if active
         this.disablePrintInteraction();
         this.settleFalling();
+        this.strandTo = null;
+        this.dropStrand();
         this.cutAt(null);
         this.met = new Set();
         this.bentTo = null;
@@ -958,6 +988,7 @@ class PrinterSimulator {
     /** What goes wrong at this command, just before it prints. */
     meetFailures(command) {
         if (!this.failures || !command.extruding) return;
+        if (!command.loose) this.strandTo = null;
         this.bendTo(command.to.z);
         const { events, warps } = this.failures;
         for (const f of [...events, ...warps]) {
@@ -981,6 +1012,7 @@ class PrinterSimulator {
             seg.push(new BABYLON.Vector3(a.x + (b.x - a.x) * part, a.z + (b.z - a.z) * part, a.y + (b.y - a.y) * part));
         }
         this.lastSegmentCount = -1;
+        if (command.loose && !this.isQuickPrinting) this.strandTo = seg[seg.length - 1];
     }
 
     /**
@@ -2809,6 +2841,8 @@ class PrinterSimulator {
     removePrint() {
         this.disablePrintInteraction();
         this.settleFalling();
+        this.strandTo = null;
+        this.dropStrand();
         this.cutAt(null);
         this.met = new Set();
         this.bentTo = null;
