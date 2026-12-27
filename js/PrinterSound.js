@@ -146,7 +146,7 @@ class PrinterSound {
     clatter() {
         if (!this.on || !this.ctx) return;
         const { ctx } = this;
-        for (const [after, loud] of [[0, 1.3], [0.09, 0.5], [0.15, 0.2]]) {
+        for (const [after, loud] of [[0, 2.6], [0.09, 1], [0.15, 0.4]]) {
             const hit = ctx.createBufferSource(), band = ctx.createBiquadFilter(), gain = ctx.createGain();
             const at = ctx.currentTime + after;
             hit.buffer = this.noise;

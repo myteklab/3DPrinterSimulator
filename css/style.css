@@ -2007,9 +2007,10 @@ details.link-loader[open] > summary { margin-bottom: 6px; }
 #view-bar button.view-card { font: inherit; font-size: 12px; cursor: pointer; }
 #view-bar button.view-card:hover:not(:disabled) { border-color: var(--accent); }
 #view-bar button.view-card:disabled { color: var(--text-2); opacity: 0.6; cursor: default; }
-#sound-btn { min-width: 76px; }
+/* Fixed, with room to spare: their words change, and the row must not. */
+#sound-btn { width: 88px; }
 #sound-btn[aria-pressed="true"] { border-color: var(--accent); background: rgba(77, 141, 255, 0.16); }
-#lapse-btn { min-width: 84px; }
+#lapse-btn { width: 100px; }
 /* As wide as the longest thing it will say, or the cards move while the layers count up. */
 #lapse-text { display: inline-grid; min-width: 165px; font-variant-numeric: tabular-nums; }
 #lapse-text::after { content: attr(data-widest); height: 0; overflow: hidden; visibility: hidden; }
