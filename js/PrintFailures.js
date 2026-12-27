@@ -34,7 +34,6 @@ function measuredWarp(length) {
 function planFailures(commands, { plastic = 'pla', enclosed = false } = {}) {
     const stuff = FAILURE_PLASTICS[plastic] || FAILURE_PLASTICS.pla;
     const events = [], warps = [];
-    for (const c of commands) { delete c.drawn; delete c.loose; }
 
     // Runs of extrusion with no travel between them
     const lines = [];

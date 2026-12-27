@@ -83,7 +83,7 @@ async function loadStarter() {
 
 const TEST_PARTS = {
     bridge: { name: 'Bridge', note: 'A 50 mm gap between two legs. What holds up the middle while it prints?' },
-    pencil: { name: 'Pencil', note: '80 mm tall on a foot 5 mm wide. Will it stay on the plate?' },
+    pencil: { name: 'Pencil', note: '80 mm tall, and only 5 mm wide at the bottom. Will it stay on the plate?' },
     bar: { name: 'Long bar', note: '120 mm long. Try it in PLA, then in ABS.' }
 };
 
@@ -99,9 +99,10 @@ async function loadTestPart(id) {
         loadedModels.filter(m => names.includes(m.name)).forEach(m => removeModel(m.id, true));
         const model = await loadSTLFromTextCore(text, part.name);
         if (!model) return;
+        const fits = standClear(model);
         selectModel(model.id);
         markDirty();
-        showToast(part.note, 'info', 6000);
+        if (fits) showToast(part.note, 'info', 6000);
     } catch (e) {
         showToast('That part did not load. Check your connection and try again.', 'error', 4000);
     }
@@ -616,6 +617,7 @@ async function handleSTLUpload(event) {
         // Create ghost preview mesh
         createGhostPreview(model);
         autoFitModel(model);
+        standClear(model);
 
         // Automatically drop to build plate so model sits correctly
         // Wait a frame for the mesh to be fully created
@@ -667,6 +669,39 @@ function autoFitModel(model) {
     model.scale = { x: k, y: k, z: k };
     if (model.previewMesh) model.previewMesh.scaling = new BABYLON.Vector3(k, k, k);
     showToast(`This model was ${biggest.toFixed(biggest < 10 ? 1 : 0)} mm across, so it was scaled to ${target} mm. Change it with Scale.`, 'info', 5000);
+}
+
+/**
+ * A new model goes to the free spot nearest the middle. Two in one place slice as a single lump.
+ * The gap leaves room for a brim on each.
+ */
+function standClear(model) {
+    const PLATE = 220, GAP = 12;
+    const footprint = m => {
+        m.previewMesh.computeWorldMatrix(true);
+        const { minimumWorld: lo, maximumWorld: hi } = m.previewMesh.getBoundingInfo().boundingBox;
+        return { x0: lo.x, x1: hi.x, z0: lo.z, z1: hi.z };
+    };
+    if (!model.previewMesh) return true;
+    const others = loadedModels.filter(m => m !== model && m.previewMesh).map(footprint);
+    if (!others.length) return true;
+    const own = footprint(model), spots = [];
+    for (let x = -PLATE / 2; x <= PLATE / 2; x += 5) for (let z = -PLATE / 2; z <= PLATE / 2; z += 5) spots.push([x, z]);
+    // Right of the middle wins a tie
+    spots.sort((a, b) => Math.hypot(...a) - Math.hypot(...b) || b[0] - a[0]);
+    const spot = spots.find(([x, z]) => own.x0 + x >= -PLATE / 2 && own.x1 + x <= PLATE / 2 && own.z0 + z >= -PLATE / 2 && own.z1 + z <= PLATE / 2
+        && others.every(o => own.x0 + x >= o.x1 + GAP || own.x1 + x <= o.x0 - GAP || own.z0 + z >= o.z1 + GAP || own.z1 + z <= o.z0 - GAP));
+    if (!spot) {
+        showToast('There is no free room on the plate, so this one overlaps another. Move it, or remove one.', 'info', 6000);
+        return false;
+    }
+    const mesh = model.previewMesh;
+    mesh.position.x += spot[0];
+    mesh.position.z += spot[1];
+    mesh.computeWorldMatrix(true);
+    model.position.x = mesh.position.x;
+    model.position.y = mesh.position.z;
+    return true;
 }
 
 async function loadSTLFromURL() {
@@ -775,6 +810,7 @@ async function loadSTLFromURLCore(url, opts = {}) {
         // Create ghost preview mesh
         createGhostPreview(model);
         autoFitModel(model);
+        if (!opts.restoring) standClear(model);
 
         // Automatically drop to build plate. A saved project says where its models stand.
         if (!opts.restoring) setTimeout(() => {
@@ -1502,8 +1538,8 @@ function failureText(f) {
         return `${at} The corners lifted about ${millimeters(f.lift)}. ABS shrinks as it cools, and a part ${Math.round(f.length)} mm long pulls hard. To fix it, ${fixes.join(', or ')}.`;
     }
     const why = f.struck ? 'The nozzle hit a drooping edge and knocked the part loose.'
-        : `The part broke loose: it was ${Math.round(f.z)} mm tall on a foot only ${millimeters(f.width)} wide.`;
-    const fix = f.struck ? 'Turn on Supports and slice again.' : f.brim ? 'Lay the part down, or give it a wider foot.' : 'Add a Brim and slice again, or lay the part down.';
+        : `The part broke loose: it was ${Math.round(f.z)} mm tall, and only ${millimeters(f.width)} wide at the bottom.`;
+    const fix = f.struck ? 'Turn on Supports and slice again.' : f.brim ? 'Turn the part on its side, or give it a wider bottom.' : 'Add a Brim and slice again, or turn the part on its side.';
     return `${at} ${why} The printer cannot tell, so it keeps going and makes spaghetti. ${fix}`;
 }
 

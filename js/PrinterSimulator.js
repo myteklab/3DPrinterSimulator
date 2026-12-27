@@ -949,7 +949,10 @@ class PrinterSimulator {
 
     /** Works out what will go wrong, once, as a print starts. The page supplies onPlan. */
     planPrint() {
-        if (this.currentCommandIndex === 0) this.failures = this.onPlan ? this.onPlan(this.commands) : null;
+        if (this.currentCommandIndex !== 0) return;
+        // The last print of this slice may have gone wrong, and this one may be set not to
+        for (const c of this.commands) { delete c.drawn; delete c.loose; }
+        this.failures = this.onPlan ? this.onPlan(this.commands) : null;
     }
 
     /** What goes wrong at this command, just before it prints. */
